@@ -1,0 +1,4 @@
+{
+  "sourceRoot": "src", "entryFile": "main",
+  "compilerOptions": { "deleteOutDir": true, "plugins": [{ "name": "@nestjs/swagger", "options": { "classValidatorShim": true, "introspectComments": true, "esmCompatible": true } }] }
+}

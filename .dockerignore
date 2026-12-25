@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/dist-test
+**/.next
+**/.env
+**/.env.*
+**/.localdb
+**/src/generated
+.git

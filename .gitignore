@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-test/
+.next/
+out/
+.env
+.env.*
+!.env.example
+.localdb/
+apps/api/src/generated/
+*.log
+*.tsbuildinfo
+next-env.d.ts

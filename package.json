@@ -1,0 +1,26 @@
+{
+  "name": "treasury-platform",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "db:start": "npm run db:start -w @treasury/api",
+    "db:stop": "npm run db:stop -w @treasury/api",
+    "dev:api": "npm run dev -w @treasury/api",
+    "dev:web": "npm run dev -w @treasury/web",
+    "build": "npm run build -w @treasury/api && npm run build -w @treasury/web",
+    "typecheck": "npm run typecheck -w @treasury/api && npm run typecheck -w @treasury/web",
+    "bank:setup": "node apps/api/scripts/bank-setup.mjs",
+    "bank": "npm run bank -w @treasury/api --",
+    "test": "npm test -w @treasury/api"
+  },
+  "overrides": {
+    "mysql2": "^3.24.7",
+    "effect": "^3.22.1"
+  }
+}

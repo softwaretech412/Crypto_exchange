@@ -1,0 +1,48 @@
+# Local stack. Not a production deployment.
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml up --build
+# infra/.env needs POSTGRES_PASSWORD, JWT_SECRET and MASTER_KEY. See docs/DEPLOYMENT.md.
+name: treasury
+x-api-env: &api-env
+  APP_ENV: sandbox
+  WEB_ORIGIN: http://localhost:3000
+  DATABASE_URL: postgresql://treasury:${POSTGRES_PASSWORD:?}@postgres:5432/treasury?schema=public
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?}
+  MASTER_KEY: ${MASTER_KEY:?}
+  PROHIBITED_COUNTRIES: CU,IR,KP,SY
+  HIGH_RISK_COUNTRIES: AF,BY,MM,RU,VE,YE
+  RATES_PROVIDER: coinbase
+  ETHEREUM_RPC_URL: https://ethereum-sepolia-rpc.publicnode.com
+  POLYGON_RPC_URL: https://polygon-amoy-bor-rpc.publicnode.com
+  BSC_RPC_URL: https://bsc-testnet-rpc.publicnode.com
+  BITCOIN_ESPLORA_URL: https://mempool.space/testnet4/api
+  SOLANA_RPC_URL: https://api.devnet.solana.com
+services:
+  postgres:
+    image: postgres:19
+    environment: { POSTGRES_USER: treasury, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", POSTGRES_DB: treasury }
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U treasury"], interval: 5s, retries: 10 }
+  redis:
+    image: redis:8
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10 }
+  migrate:
+    build: { context: .., dockerfile: infra/api.Dockerfile, target: migrate }
+    environment: *api-env
+    depends_on: { postgres: { condition: service_healthy } }
+  api:
+    build: { context: .., dockerfile: infra/api.Dockerfile, target: runtime }
+    environment: { <<: *api-env, WORKER_ENABLED: "false" }
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on: { migrate: { condition: service_completed_successfully }, redis: { condition: service_healthy } }
+  worker:
+    build: { context: .., dockerfile: infra/api.Dockerfile, target: runtime }
+    environment: { <<: *api-env, WORKER_ENABLED: "true" }
+    depends_on: { migrate: { condition: service_completed_successfully }, redis: { condition: service_healthy } }
+  web:
+    build: { context: .., dockerfile: infra/web.Dockerfile }
+    environment: { API_ORIGIN: http://api:4000, PUBLIC_WS_ORIGIN: http://localhost:4000 }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [api]
+volumes: { pgdata: {} }

@@ -1,0 +1,477 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum OrgStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum UserRole {
+  ORG_ADMIN
+  TREASURER
+  APPROVER
+  ORG_COMPLIANCE
+  AUDITOR
+  PLATFORM_ADMIN
+  PLATFORM_COMPLIANCE
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum AccountKind {
+  BANK
+  CUSTODY_WALLET
+  WATCH_WALLET
+  INVESTMENT
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CounterpartyKind {
+  BANK
+  CRYPTO
+}
+
+enum PartyType {
+  PERSON
+  COMPANY
+}
+
+enum TransactionKind {
+  FIAT_PAYMENT
+  CRYPTO_WITHDRAWAL
+  CONVERSION
+  INVESTMENT_REDEMPTION
+}
+
+enum TransactionStatus {
+  INITIATED
+  ACCOUNT_VERIFIED
+  FUNDS_VALIDATED
+  COMPLIANCE_HOLD
+  BLOCKED
+  PENDING_APPROVAL
+  REJECTED
+  CANCELLED
+  AUTHORIZED
+  SUBMITTING
+  SUBMITTED
+  NEEDS_REVIEW
+  FAILED
+  SETTLED
+  RECONCILED
+  RETURNED
+}
+
+enum JournalKind {
+  SETTLEMENT
+  RETURN
+}
+
+enum CheckOutcome {
+  PASS
+  REVIEW
+  FAIL
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  CLEARED
+  ESCALATED
+}
+
+enum ExceptionStatus {
+  OPEN
+  RESOLVED
+}
+
+model Organization {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  legalName          String
+  registrationNumber String
+  country            String    @db.Char(2)
+  website            String?
+  status             OrgStatus @default(DRAFT)
+  statusReason       String?
+  reviewedById       String?   @db.Uuid
+  reviewedAt         DateTime? @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  users          User[]
+  owners         BeneficialOwner[]
+  accounts       FinancialAccount[]
+  counterparties Counterparty[]
+  transactions   Transaction[]
+  fundsSources   SourceOfFunds[]
+
+  @@unique([country, registrationNumber])
+}
+
+model User {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  organizationId    String?    @db.Uuid
+  email             String     @unique
+  fullName          String
+  role              UserRole
+  status            UserStatus @default(INVITED)
+  passwordHash      String?
+  inviteTokenHash   String?    @unique
+  inviteExpiresAt   DateTime?  @db.Timestamptz(3)
+  recoveryTokenHash String?    @unique
+  recoveryExpiresAt DateTime?  @db.Timestamptz(3)
+  /// Start of the read-only period after a recovery.
+  recoveredAt       DateTime?  @db.Timestamptz(3)
+  mfaSecretEnc      String?
+  mfaEnabledAt      DateTime?  @db.Timestamptz(3)
+  mfaLastStep       BigInt?
+  failedLogins      Int        @default(0)
+  lockedUntil       DateTime?  @db.Timestamptz(3)
+  createdAt         DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @db.Timestamptz(3)
+
+  organization Organization? @relation(fields: [organizationId], references: [id])
+  sessions     Session[]
+  initiated    Transaction[] @relation("initiator")
+  approvals    Approval[]
+
+  @@index([organizationId])
+}
+
+model Session {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  userId       String    @db.Uuid
+  refreshHash  String    @unique
+  previousHash String?   @unique
+  mfaVerified  Boolean   @default(false)
+  userAgent    String?
+  ip           String?
+  expiresAt    DateTime  @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  lastUsedAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+model BeneficialOwner {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  organizationId   String       @db.Uuid
+  fullName         String
+  birthDate        DateTime     @db.Date
+  nationality      String       @db.Char(2)
+  ownershipPercent Decimal      @db.Decimal(5, 2)
+  isController     Boolean      @default(false)
+  documentRef      String
+  screening        CheckOutcome @default(REVIEW)
+  screeningDetail  Json?
+  screenedAt       DateTime?    @db.Timestamptz(3)
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId])
+}
+
+model FinancialAccount {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  organizationId     String             @db.Uuid
+  kind               AccountKind
+  label              String
+  provider           String
+  externalId         String
+  currency           String?
+  network            String?
+  address            String?
+  environment        String
+  verification       VerificationStatus @default(PENDING)
+  verificationDetail String?
+  verifiedAt         DateTime?          @db.Timestamptz(3)
+  createdById        String             @db.Uuid
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  organization Organization      @relation(fields: [organizationId], references: [id])
+  snapshots    BalanceSnapshot[]
+  fundsSources SourceOfFunds[]
+  outgoing     Transaction[]     @relation("source")
+  incoming     Transaction[]     @relation("destination")
+
+  // One provider account can belong to one organization only.
+  @@unique([provider, externalId])
+  @@index([organizationId, kind])
+}
+
+/// Append-only. Written only from an adapter response, never from user input.
+model BalanceSnapshot {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  accountId  String   @db.Uuid
+  asset      String
+  total      Decimal  @db.Decimal(38, 18)
+  available  Decimal  @db.Decimal(38, 18)
+  source     String
+  sourceRef  String?
+  asOf       DateTime @db.Timestamptz(3)
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  account FinancialAccount @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, asset, receivedAt(sort: Desc)])
+}
+
+model SourceOfFunds {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  accountId      String       @db.Uuid
+  category       String
+  description    String
+  documentRef    String
+  status         ReviewStatus @default(PENDING)
+  reviewNote     String?
+  reviewedById   String?      @db.Uuid
+  reviewedAt     DateTime?    @db.Timestamptz(3)
+  validUntil     DateTime?    @db.Timestamptz(3)
+  createdById    String       @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  organization Organization     @relation(fields: [organizationId], references: [id])
+  account      FinancialAccount @relation(fields: [accountId], references: [id])
+
+  @@index([organizationId])
+  @@index([accountId, status])
+}
+
+model Counterparty {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  organizationId    String           @db.Uuid
+  kind              CounterpartyKind
+  partyType         PartyType
+  name              String
+  country           String           @db.Char(2)
+  externalAccountId String?
+  currency          String?
+  network           String?
+  address           String?
+  status            ReviewStatus     @default(PENDING)
+  createdById       String           @db.Uuid
+  reviewedById      String?          @db.Uuid
+  reviewedAt        DateTime?        @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(3)
+
+  organization Organization  @relation(fields: [organizationId], references: [id])
+  transactions Transaction[]
+
+  @@index([organizationId])
+}
+
+model Transaction {
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  reference            String            @unique
+  organizationId       String            @db.Uuid
+  kind                 TransactionKind
+  status               TransactionStatus @default(INITIATED)
+  statusReason         String?
+  sourceAccountId      String            @db.Uuid
+  destinationAccountId String?           @db.Uuid
+  counterpartyId       String?           @db.Uuid
+  asset                String
+  amount               Decimal           @db.Decimal(38, 18)
+  targetAsset          String?
+  /// Exactly what the approvers saw; compared with live data before submission.
+  destination          Json
+  purpose              String
+  usdValue             Decimal?          @db.Decimal(38, 2)
+  riskScore            Int?
+  requiredApprovals    Int               @default(1)
+  idempotencyKey       String
+  requestHash          String
+  initiatedById        String            @db.Uuid
+  provider             String
+  providerRef          String?
+  chainTxHash          String?
+  settlementEvidence   Json?
+  settledAt            DateTime?         @db.Timestamptz(3)
+  returnEvidence       Json?
+  returnedAt           DateTime?         @db.Timestamptz(3)
+  reconciledAt         DateTime?         @db.Timestamptz(3)
+  createdAt            DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime          @updatedAt @db.Timestamptz(3)
+
+  organization       Organization              @relation(fields: [organizationId], references: [id])
+  sourceAccount      FinancialAccount          @relation("source", fields: [sourceAccountId], references: [id])
+  destinationAccount FinancialAccount?         @relation("destination", fields: [destinationAccountId], references: [id])
+  counterparty       Counterparty?             @relation(fields: [counterpartyId], references: [id])
+  initiatedBy        User                      @relation("initiator", fields: [initiatedById], references: [id])
+  events             TransactionEvent[]
+  approvals          Approval[]
+  checks             ComplianceCheck[]
+  alerts             ComplianceAlert[]
+  exceptions         ReconciliationException[]
+  journals           JournalEntry[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([status, updatedAt])
+  @@index([sourceAccountId, asset, status])
+}
+
+/// Append-only.
+model TransactionEvent {
+  id            String             @id @default(uuid(7)) @db.Uuid
+  transactionId String             @db.Uuid
+  fromStatus    TransactionStatus?
+  toStatus      TransactionStatus
+  actorId       String?            @db.Uuid
+  note          String?
+  createdAt     DateTime           @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+
+  @@index([transactionId, createdAt])
+}
+
+/// Append-only. A trigger rejects approval by the initiator.
+model Approval {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  transactionId String   @db.Uuid
+  userId        String   @db.Uuid
+  approved      Boolean
+  note          String?
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+  user        User        @relation(fields: [userId], references: [id])
+
+  @@unique([transactionId, userId])
+}
+
+/// Append-only.
+model ComplianceCheck {
+  id            String       @id @default(uuid(7)) @db.Uuid
+  transactionId String       @db.Uuid
+  check         String
+  outcome       CheckOutcome
+  detail        String
+  evidence      Json?
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+
+  @@index([transactionId])
+}
+
+model ComplianceAlert {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @db.Uuid
+  transactionId  String        @db.Uuid
+  rule           String
+  severity       AlertSeverity
+  detail         String
+  status         AlertStatus   @default(OPEN)
+  disposition    String?
+  resolvedById   String?       @db.Uuid
+  resolvedAt     DateTime?     @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+model ReconciliationException {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  organizationId String          @db.Uuid
+  transactionId  String          @db.Uuid
+  type           String
+  detail         String
+  status         ExceptionStatus @default(OPEN)
+  resolution     String?
+  resolvedById   String?         @db.Uuid
+  resolvedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+/// Append-only. Posted once at settlement, and once more if the bank returns the payment.
+model JournalEntry {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  organizationId String      @db.Uuid
+  transactionId  String      @db.Uuid
+  kind           JournalKind @default(SETTLEMENT)
+  memo           String
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+
+  transaction Transaction   @relation(fields: [transactionId], references: [id])
+  lines       JournalLine[]
+
+  @@unique([transactionId, kind])
+}
+
+/// Append-only. Positive is debit, negative is credit; each entry nets to zero per asset.
+model JournalLine {
+  id      String  @id @default(uuid(7)) @db.Uuid
+  entryId String  @db.Uuid
+  account String
+  asset   String
+  amount  Decimal @db.Decimal(38, 18)
+
+  entry JournalEntry @relation(fields: [entryId], references: [id])
+
+  @@index([entryId])
+  @@index([account, asset])
+}
+
+/// Append-only hash chain.
+model AuditLog {
+  sequence       BigInt   @id
+  organizationId String?  @db.Uuid
+  actorId        String?  @db.Uuid
+  action         String
+  entityType     String
+  entityId       String
+  data           Json
+  ip             String?
+  createdAt      DateTime @db.Timestamptz(3)
+  previousHash   String   @db.Char(64)
+  hash           String   @unique @db.Char(64)
+
+  @@index([organizationId, sequence(sort: Desc)])
+  @@index([entityType, entityId])
+}

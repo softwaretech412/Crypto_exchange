@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  color-scheme: light;
+  --page: #f4f5f6; --surface: #ffffff; --raised: #f8f9fa; --line: #e1e4e7; --ink: #191919; --muted: #5d646b;
+  --accent: #1b64be; --accent-ink: #ffffff; --accent-wash: #e8f1fc;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d; --critical-ink: #b32324;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: #101112; --surface: #191919; --raised: #212223; --line: #303234; --ink: #efefef; --muted: #9ea3a8;
+  --accent: #519ced; --accent-ink: #0b1a2b; --accent-wash: #16273a;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --critical-ink: #f28a8b;
+}
+@theme inline {
+  --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --color-page: var(--page); --color-surface: var(--surface); --color-raised: var(--raised); --color-line: var(--line); --color-ink: var(--ink); --color-muted: var(--muted);
+  --color-accent: var(--accent); --color-accent-ink: var(--accent-ink); --color-accent-wash: var(--accent-wash);
+  --color-good: var(--good); --color-warning: var(--warning); --color-critical: var(--critical); --color-critical-ink: var(--critical-ink);
+}
+@layer base {
+  body { @apply bg-page text-ink font-sans text-sm antialiased; }
+  button, [role='button'] { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::placeholder { color: var(--muted); opacity: 0.8; }
+}
+@utility num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
