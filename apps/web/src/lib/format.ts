@@ -27,6 +27,6 @@ export const STATUS: Record<string, [string, Tone]> = {
   PENDING_APPROVAL: ['Awaiting approval', 'warning'], REJECTED: ['Rejected', 'critical'], CANCELLED: ['Cancelled', 'neutral'], AUTHORIZED: ['Authorized', 'info'], SUBMITTING: ['Submitting', 'info'],
   SUBMITTED: ['Awaiting settlement', 'info'], NEEDS_REVIEW: ['Needs review', 'warning'], FAILED: ['Failed', 'critical'], SETTLED: ['Settled', 'good'], RECONCILED: ['Reconciled', 'good'], RETURNED: ['Returned', 'critical'],
   DRAFT: ['Not submitted', 'neutral'], PENDING_REVIEW: ['Under review', 'warning'], APPROVED: ['Approved', 'good'], SUSPENDED: ['Suspended', 'critical'], PENDING: ['Pending', 'warning'], VERIFIED: ['Verified', 'good'],
-  ACTIVE: ['Active', 'good'], INVITED: ['Invited', 'warning'], DISABLED: ['Disabled', 'neutral'], ONLINE: ['Online', 'good'], ERROR: ['Error', 'critical'], NOT_CONNECTED: ['Not connected', 'neutral'], CONNECTED: ['Connected', 'good'],
+  ACTIVE: ['Active', 'good'], REVOKED: ['Revoked', 'neutral'], EXPIRED: ['Expired', 'neutral'], INVITED: ['Invited', 'warning'], DISABLED: ['Disabled', 'neutral'], ONLINE: ['Online', 'good'], ERROR: ['Error', 'critical'], NOT_CONNECTED: ['Not connected', 'neutral'], CONNECTED: ['Connected', 'good'],
   OPEN: ['Open', 'warning'], CLEARED: ['Cleared', 'good'], ESCALATED: ['Escalated', 'critical'], PASS: ['Pass', 'good'], REVIEW: ['Review', 'warning'], FAIL: ['Fail', 'critical'], UNPROVEN: ['Ownership not proven', 'warning'],
 };

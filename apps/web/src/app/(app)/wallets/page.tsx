@@ -1,6 +1,7 @@
 'use client';
 import { AccountList } from '@/components/accounts';
 import { Counterparties } from '@/components/counterparties';
+import { Deposits } from '@/components/deposits';
 import { NewTransaction } from '@/components/transactions';
 import { Empty, type Field, FormDialog, Load, PageHead, Panel, Status, Table } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -25,6 +26,7 @@ export default function Wallets() {
       <Panel flush title="Networks"><Load q={networks}>{(d) => <Table rows={d} keyOf={(n) => n.id} empty={null} columns={[
         { head: 'Network', cell: (n) => <>{n.name} <span className="text-muted">{n.label}</span></> }, { head: 'Node', cell: (n) => <span title={n.error}><Status value={n.state} /></span> }, { head: 'Height', right: true, cell: (n) => amount(n.height) },
         { head: 'Typical fee', right: true, cell: (n) => (n.feeEstimate ? <span title={n.feeEstimate.basis}>{amount(n.feeEstimate.amount)} {n.feeEstimate.asset}</span> : '—') }, { head: 'Confirmations needed', right: true, cell: (n) => n.confirmations }, { head: 'Assets', cell: (n) => n.assets.join(', ') }]} />}</Load></Panel>
+      <Deposits from="CHAIN" />
       <Counterparties kind="CRYPTO" />
     </div></>;
 }

@@ -117,6 +117,18 @@ enum ExceptionStatus {
   RESOLVED
 }
 
+enum AccessKind {
+  INVITATION
+  RECOVERY
+}
+
+enum AccessStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
 model Organization {
   id                 String    @id @default(uuid(7)) @db.Uuid
   legalName          String
@@ -136,6 +148,10 @@ model Organization {
   counterparties Counterparty[]
   transactions   Transaction[]
   fundsSources   SourceOfFunds[]
+  deposits       Deposit[]
+  accessRequests AccessRequest[]
+  apiClients     ApiClient[]
+  identity       IdentityProvider?
 
   @@unique([country, registrationNumber])
 }
@@ -157,6 +173,8 @@ model User {
   mfaSecretEnc      String?
   mfaEnabledAt      DateTime?  @db.Timestamptz(3)
   mfaLastStep       BigInt?
+  /// The person's ID at the institution's identity provider, fixed at the first single sign-on.
+  ssoSubject        String?
   failedLogins      Int        @default(0)
   lockedUntil       DateTime?  @db.Timestamptz(3)
   createdAt         DateTime   @default(now()) @db.Timestamptz(3)
@@ -166,8 +184,71 @@ model User {
   sessions     Session[]
   initiated    Transaction[] @relation("initiator")
   approvals    Approval[]
+  requested    AccessRequest[] @relation("requester")
+  decided      AccessRequest[] @relation("decider")
+  apiClients   ApiClient[]
+
+  @@unique([organizationId, ssoSubject])
+  @@index([organizationId])
+}
+
+/// Access that one person asks for and a different person must approve. Constraints enforce that they differ.
+model AccessRequest {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  kind           AccessKind
+  status         AccessStatus @default(PENDING)
+  organizationId String?      @db.Uuid
+  /// The locked-out person. Empty for an invitation, because the user does not exist yet.
+  userId         String?      @db.Uuid
+  email          String
+  fullName       String
+  role           UserRole
+  /// How staff checked the identity. Never shown to the institution.
+  note           String?
+  requestedById  String       @db.Uuid
+  decidedById    String?      @db.Uuid
+  decidedAt      DateTime?    @db.Timestamptz(3)
+  expiresAt      DateTime     @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  organization Organization? @relation(fields: [organizationId], references: [id])
+  requestedBy  User          @relation("requester", fields: [requestedById], references: [id])
+  decidedBy    User?         @relation("decider", fields: [decidedById], references: [id])
+
+  @@index([status, createdAt])
+  @@index([organizationId])
+}
+
+/// Software that reads an institution's data. It can never change anything.
+model ApiClient {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  name           String
+  secretHash     String
+  scopes         String[]
+  createdById    String    @db.Uuid
+  lastUsedAt     DateTime? @db.Timestamptz(3)
+  expiresAt      DateTime  @db.Timestamptz(3)
+  revokedAt      DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  createdBy    User         @relation(fields: [createdById], references: [id])
 
   @@index([organizationId])
+}
+
+/// Single sign-on (OpenID Connect) for one institution.
+model IdentityProvider {
+  organizationId  String   @id @db.Uuid
+  issuer          String
+  clientId        String
+  clientSecretEnc String
+  /// Members other than administrators can no longer sign in with a password.
+  required        Boolean  @default(false)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id])
 }
 
 model Session {
@@ -221,6 +302,8 @@ model FinancialAccount {
   verification       VerificationStatus @default(PENDING)
   verificationDetail String?
   verifiedAt         DateTime?          @db.Timestamptz(3)
+  /// How far incoming transfers have been read. Its meaning belongs to the adapter.
+  depositCursor      String?
   createdById        String             @db.Uuid
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
@@ -230,6 +313,7 @@ model FinancialAccount {
   fundsSources SourceOfFunds[]
   outgoing     Transaction[]     @relation("source")
   incoming     Transaction[]     @relation("destination")
+  deposits     Deposit[]
 
   // One provider account can belong to one organization only.
   @@unique([provider, externalId])
@@ -251,6 +335,30 @@ model BalanceSnapshot {
   account FinancialAccount @relation(fields: [accountId], references: [id])
 
   @@index([accountId, asset, receivedAt(sort: Desc)])
+}
+
+/// Append-only. Money that arrived, as the bank or the blockchain recorded it.
+model Deposit {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  accountId      String   @db.Uuid
+  externalId     String
+  asset          String
+  amount         Decimal  @db.Decimal(38, 18)
+  usdValue       Decimal? @db.Decimal(38, 2)
+  sender         String?
+  description    String?
+  /// The bank says this is one of our own payments coming back, not new money.
+  isReturn       Boolean  @default(false)
+  source         String
+  occurredAt     DateTime @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization Organization     @relation(fields: [organizationId], references: [id])
+  account      FinancialAccount @relation(fields: [accountId], references: [id])
+
+  @@unique([accountId, externalId])
+  @@index([organizationId, occurredAt(sort: Desc)])
 }
 
 model SourceOfFunds {
@@ -473,5 +581,20 @@ model AuditLog {
   hash           String   @unique @db.Char(64)
 
   @@index([organizationId, sequence(sort: Desc)])
+  @@index([action, createdAt])
   @@index([entityType, entityId])
+}
+
+/// When a background process last ran, so that any server can notice that it stopped.
+model Heartbeat {
+  name String   @id
+  at   DateTime @db.Timestamptz(3)
+}
+
+/// One row per operational problem, so several servers send one email between them.
+model OpsAlert {
+  key        String    @id
+  message    String
+  openedAt   DateTime  @default(now()) @db.Timestamptz(3)
+  notifiedAt DateTime? @db.Timestamptz(3)
 }

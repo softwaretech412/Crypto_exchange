@@ -18,7 +18,7 @@ export interface Actor { id: string; email: string; secret: string; token: strin
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Res = { status: number; body: any; headers: Headers };
 
-export async function start(name: string, redisUrl = '') {
+export async function start(name: string, redisUrl = '', extra: Record<string, string> = {}) {
   const adminUrl = process.env.TEST_ADMIN_URL!;
   const dbName = `treasury_test_${name}_${randomBytes(3).toString('hex')}`;
   // CREATE DATABASE from a template fails while another suite is copying it, so suites take turns.
@@ -31,7 +31,7 @@ export async function start(name: string, redisUrl = '') {
   url.pathname = `/${dbName}`;
   Object.assign(process.env, {
     APP_ENV: 'sandbox', WEB_ORIGIN: 'http://localhost:3000', DATABASE_URL: url.href, JWT_SECRET: randomBytes(48).toString('hex'), MASTER_KEY, WORKER_ENABLED: 'false', LOG_LEVEL: 'silent',
-    PROHIBITED_COUNTRIES: 'KP,IR', HIGH_RISK_COUNTRIES: 'RU', REDIS_URL: redisUrl,
+    PROHIBITED_COUNTRIES: 'KP,IR', HIGH_RISK_COUNTRIES: 'RU', REDIS_URL: redisUrl, SMTP_URL: '', EMAIL_FROM: '', ALERT_EMAIL: '', METRICS_TOKEN: '', OIDC_ISSUER_HOSTS: '', ...extra,
   });
 
   const doubles = { banking: new BankDouble(), custody: new CustodyDouble(), screening: new ScreeningDouble(), rates: new RatesDouble(), chain: new ChainDouble() };

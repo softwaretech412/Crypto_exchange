@@ -3,10 +3,13 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { randomUUID } from 'node:crypto';
+import { AccessModule } from './access/access.module.js';
+import { ClientsModule } from './access/clients.module.js';
 import { AccountsModule } from './accounts/accounts.controller.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AuthGuard, Public } from './auth/guard.js';
+import { SsoModule } from './auth/sso.module.js';
 import { ErrorFilter } from './common/errors.js';
 import { RedisThrottlerStorage } from './common/redis-throttler.js';
 import { WireInterceptor } from './common/serialize.js';
@@ -16,6 +19,8 @@ import { ENV, type Env } from './config/env.js';
 import { CounterpartiesModule } from './counterparties/counterparties.controller.js';
 import { DatabaseModule, PrismaService } from './database/prisma.service.js';
 import { IntegrationsModule } from './integrations/registry.js';
+import { MailModule } from './mail/mailer.service.js';
+import { OpsModule } from './ops/ops.module.js';
 import { OrganizationsModule } from './organizations/organizations.controller.js';
 import { RealtimeModule } from './realtime/realtime.gateway.js';
 import { ReportsModule } from './reports/reports.controller.js';
@@ -44,7 +49,7 @@ export class HealthController {
       }),
     }),
     ThrottlerModule.forRootAsync({ inject: [ENV], useFactory: (env: Env) => ({ throttlers: [{ ttl: 60_000, limit: 300 }], storage: env.REDIS_URL ? new RedisThrottlerStorage(env.REDIS_URL) : undefined }) }),
-    AuditModule, AuthModule, IntegrationsModule, RealtimeModule, OrganizationsModule, AccountsModule, CounterpartiesModule, TransactionsModule, ComplianceModule, TreasuryModule, ReportsModule,
+    MailModule, AuditModule, AuthModule, SsoModule, AccessModule, ClientsModule, OpsModule, IntegrationsModule, RealtimeModule, OrganizationsModule, AccountsModule, CounterpartiesModule, TransactionsModule, ComplianceModule, TreasuryModule, ReportsModule,
   ],
   controllers: [HealthController],
   providers: [

@@ -61,12 +61,12 @@ describe('authentication', () => {
 describe('authorization', () => {
   it('requires a token everywhere except the public routes', async () => {
     const { paths } = (await (await fetch(`${h.origin}/api/docs-json`)).json()) as { paths: Record<string, Record<string, unknown>> };
-    const open = ['/auth/login', '/auth/refresh', '/auth/invite/accept', '/auth/recover', '/organizations/register', '/health/live', '/health/ready'];
+    const open = ['/auth/login', '/auth/refresh', '/auth/invite/accept', '/auth/recover', '/organizations/register', '/oauth/token', '/auth/sso/start', '/health/live', '/health/ready'];
     let checked = 0;
     for (const [path, methods] of Object.entries(paths)) for (const method of Object.keys(methods)) {
       const p = path.replace('/api/v1', '');
       if (open.includes(p)) continue;
-      const r = await h.call(method.toUpperCase(), p.replace('{id}', randomUUID()), method === 'post' ? { body: {} } : {});
+      const r = await h.call(method.toUpperCase(), p.replace('{id}', randomUUID()), ['post', 'put'].includes(method) ? { body: {} } : {});
       assert.equal(r.status, 401, `${method} ${p}`);
       checked++;
     }
@@ -106,7 +106,15 @@ describe('authorization', () => {
 });
 
 describe('account recovery', () => {
-  const issue = async (staff: Awaited<ReturnType<Harness['user']>>, email: string) => h.call('POST', '/staff/recovery', { as: staff, body: { email, otp: await h.otp(staff), note: 'Called back on the number on file' } });
+  type Actor = Awaited<ReturnType<Harness['user']>>;
+  const ask = async (staff: Actor, email: string) => h.call('POST', '/staff/recovery', { as: staff, body: { email, otp: await h.otp(staff), note: 'Called back on the number on file' } });
+  /** One officer asks and a second one approves. */
+  const issue = async (staff: Actor, email: string) => {
+    const r = await ask(staff, email);
+    if (r.status !== 201) return r;
+    const second = await h.user('PLATFORM_COMPLIANCE', null);
+    return h.call('POST', `/staff/access-requests/${r.body.id}/decision`, { as: second, body: { decision: 'APPROVE', otp: await h.otp(second), note: 'Heard the call-back recording' } });
+  };
   const NEW = 'a completely new passphrase';
   /** Recovers the user, enrols a new authenticator and returns their new identity. */
   async function recovered(who: Awaited<ReturnType<Harness['user']>>, recoveryToken: string) {

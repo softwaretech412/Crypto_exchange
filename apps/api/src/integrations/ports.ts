@@ -22,6 +22,20 @@ export interface ReportedBalance {
   ref?: string;
 }
 
+/** Money that arrived and is final: posted by the bank, or past the network's confirmation depth. */
+export interface IncomingTransfer {
+  externalId: string;
+  asset: string;
+  amount: Decimal;
+  occurredAt: Date;
+  sender?: string;
+  description?: string;
+  /** The provider says it is one of our own payments coming back. */
+  isReturn?: boolean;
+}
+/** Reads what arrived after `cursor`. The first read of a blockchain account only sets the starting point. */
+export interface IncomingPage { items: IncomingTransfer[]; cursor: string }
+
 export interface VerifiedAccount {
   /** Organization ID that the operator recorded on the account at the provider. Proves tenancy. */
   ownerTag: string | null;
@@ -71,6 +85,8 @@ export interface TransferPort {
 export interface BankingPort extends TransferPort {
   verifyAccount(externalId: string): Promise<VerifiedAccount>;
   getBalances(externalId: string): Promise<ReportedBalance[]>;
+  /** `since` is when the account was connected. Items can repeat between reads; their IDs do not change. */
+  listIncoming(externalId: string, cursor: string | null, since: Date): Promise<IncomingPage>;
 }
 export interface CustodyPort extends TransferPort {
   createWallet(name: string, ownerTag: string, network: string): Promise<{ externalId: string }>;
@@ -119,5 +135,7 @@ export interface ChainPort {
   readonly network: string;
   status(): Promise<{ height: string; feeEstimate: { asset: string; amount: Decimal; basis: string } }>;
   getBalances(address: string): Promise<ReportedBalance[]>;
+  /** On Ethereum-type networks this covers tokens only: nodes keep no list of ETH, POL or BNB arrivals. */
+  listIncoming(address: string, cursor: string | null): Promise<IncomingPage>;
   inspectTransfer(hash: string, expected: { asset: string; amount: Decimal; to: string }): Promise<ChainTransfer>;
 }

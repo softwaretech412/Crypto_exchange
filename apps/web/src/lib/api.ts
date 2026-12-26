@@ -2,7 +2,7 @@ export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
 export interface Me {
-  id: string; email: string; fullName: string; role: string; mfa: boolean; permissions: string[]; environment: 'sandbox' | 'production';
+  id: string; email: string; fullName: string; role: string; mfa: boolean; mfaSetUp: boolean; permissions: string[]; environment: 'sandbox' | 'production';
   heldUntil: string | null; recoveries: { id: string; fullName: string; role: string }[];
   organization: { id: string; legalName: string; status: string } | null;
 }

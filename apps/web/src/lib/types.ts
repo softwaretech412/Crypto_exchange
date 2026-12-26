@@ -17,5 +17,6 @@ export interface Treasury {
   byAsset: { asset: string; total: string; available: string; committed: string; usdValue: string | null }[]; positions: Position[]; statuses: Record<string, number>;
   activity: { day: string; kind: string; count: number; usd: string }[]; exceptions: { id: string; type: string; detail: string; transactionId: string; createdAt: string; transaction: { reference: string } }[];
 }
+export interface Deposit { id: string; asset: string; amount: string; usdValue: string | null; sender: string | null; description: string | null; isReturn: boolean; externalId: string; occurredAt: string; account: { label: string; network: string | null } }
 export interface Integrations { environment: string; providers: { capability: string; label: string; provider: string | null; connected: boolean }[] }
 export interface Network { id: string; name: string; label: string; state: string; height?: string; confirmations: number; assets: string[]; error?: string; feeEstimate?: { asset: string; amount: string; basis: string } }

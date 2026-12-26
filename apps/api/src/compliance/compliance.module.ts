@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Injectable, Module, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsEmail, IsEnum, IsIn, IsOptional, IsUUID } from 'class-validator';
+import { IsEnum, IsIn, IsOptional, IsUUID } from 'class-validator';
 import { AuditService } from '../audit/audit.service.js';
 import { OtpDto } from '../auth/auth.controller.js';
 import { AuthService, type OrgPrincipal, type Principal } from '../auth/auth.service.js';
@@ -22,11 +22,6 @@ export class FundsDto {
   @Text(20, 2000) description: string;
   /** Reference of the supporting document in your document store. */
   @Text(2, 200) documentRef: string;
-}
-export class RecoveryDto extends OtpDto {
-  @IsEmail() email: string;
-  /** How the person's identity was checked. Kept in the staff audit trail. */
-  @Text(10, 2000) note: string;
 }
 export class DecisionDto extends OtpDto {
   @IsIn(['APPROVE', 'REJECT']) decision: 'APPROVE' | 'REJECT';
@@ -156,8 +151,6 @@ export class StaffController {
   @Allow('staff:compliance') @HttpCode(204) @Post('transactions/:id/not-sent') async notSent(@Caller() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() d: NoteDto) { await this.auth.stepUp(p, d.otp); await this.worker.markNotSent(p, id, d.note); }
   /** Closes a payment the bank returned after settlement, once the bank confirms the money is back. */
   @Allow('staff:compliance') @HttpCode(204) @Post('transactions/:id/returned') async returned(@Caller() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() d: NoteDto) { await this.auth.stepUp(p, d.otp); await this.worker.closeReturned(p, id, d.note); }
-  /** Returns a one-time link once. Only its hash is stored. */
-  @Allow('staff:compliance') @Post('recovery') recovery(@Caller() p: Principal, @Body() d: RecoveryDto) { return this.auth.issueRecovery(p, d.email, d.otp, d.note); }
   @Allow('staff:compliance') @Get('alerts') alerts() { return this.svc.alerts(); }
   @Allow('staff:compliance') @HttpCode(204) @Post('alerts/:id/decision') alert(@Caller() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() d: AlertDto) { return this.svc.decideAlert(p, id, d); }
 }

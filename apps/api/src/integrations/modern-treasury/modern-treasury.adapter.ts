@@ -2,17 +2,20 @@ import { ProviderError } from '../../common/errors.js';
 import { type JsonResponse, requestJson } from '../../common/http.js';
 import type { Env } from '../../config/env.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import type { BankingPort, ReportedBalance, SubmitRequest, TransferState } from '../ports.js';
+import type { BankingPort, IncomingPage, ReportedBalance, SubmitRequest, TransferState } from '../ports.js';
 
 const BASE = 'https://app.moderntreasury.com/api';
 const MINOR = 100; // Correct for these currencies only. Modern Treasury also holds stablecoins, which have 6 decimals.
 const CURRENCIES = ['USD', 'EUR'];
 const NAME = 'Modern Treasury';
 const MAX_PAGES = 50;
+/** Banks can post an entry days after its own date, so recent days are read again each time. */
+const LOOK_BACK_MS = 10 * 86_400_000;
 
 interface PaymentOrder { id: string; status: string; reconciliation_status?: string; external_id?: string; live_mode: boolean | string; current_return?: Return | null }
 interface Return { id: string; status: string; reconciliation_status?: string; amount: number; currency: string; code?: string | null; reason?: string | null }
 interface InternalAccount { id: string; currency: string; party_name: string; live_mode: boolean | string; metadata?: Record<string, string> }
+interface BankTransaction { id: string; amount: number; currency: string; direction: string; posted: boolean; as_of_date: string; as_of_time?: string | null; as_of_timezone?: string | null; vendor_description?: string | null; live_mode: boolean | string }
 interface BalanceReport {
   id: string; as_of_date: string; as_of_time?: string | null; live_mode: boolean | string;
   balances: { amount: number; balance_type: string; currency: string }[];
@@ -52,6 +55,27 @@ export class ModernTreasuryAdapter implements BankingPort {
       asset: available.currency, ref: r.id, asOf: fromLocal(`${r.as_of_date}T${time?.[1] ?? '00:00'}${time?.[2] ?? ':00'}`, this.env.MODERN_TREASURY_TIMEZONE!),
       total: minor((total ?? available).amount), available: minor(available.amount),
     }];
+  }
+
+  /** Posted entries only: a pending one is replaced by another with a different ID. */
+  async listIncoming(externalId: string, cursor: string | null, since: Date): Promise<IncomingPage> {
+    const zone = this.env.MODERN_TREASURY_TIMEZONE!;
+    const day = (d: Date) => d.toLocaleDateString('sv-SE', { timeZone: zone });
+    const first = day(since);
+    const from = cursor ? day(new Date(Date.parse(`${cursor}T12:00:00Z`) - LOOK_BACK_MS)) : first;
+    const query = { internal_account_id: externalId, direction: 'credit', posted: 'true', as_of_date_start: from > first ? from : first };
+    const today = day(new Date());
+    const [all, returns] = await Promise.all([this.list<BankTransaction>('/transactions', query), this.list<BankTransaction>('/transactions', { ...query, transactable_type: 'return' })]);
+    const back = new Set(returns.map((t) => t.id));
+    return {
+      cursor: today,
+      items: all.filter((t) => t.posted && t.direction === 'credit' && t.amount > 0).map((t) => {
+        this.assertMode(t.live_mode);
+        assertCurrency(t.currency);
+        const time = /^\d\d:\d\d(:\d\d)?$/.exec(t.as_of_time ?? '');
+        return { externalId: t.id, asset: t.currency, amount: minor(t.amount), isReturn: back.has(t.id), description: t.vendor_description ?? undefined, occurredAt: fromLocal(`${t.as_of_date}T${time ? time[0].padEnd(8, ':00') : '00:00:00'}`, t.as_of_timezone ?? zone) };
+      }),
+    };
   }
 
   /** Asks which mode the key is in, using a call that cannot move money. */

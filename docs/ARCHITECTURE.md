@@ -98,6 +98,9 @@ apps/
       integrations/    ports and one directory per provider
       treasury/        portfolio view
       reports/         exports
+      access/          requests that need a second person, software clients
+      mail/            outgoing email
+      ops/             metrics, problem detection, alert emails
       realtime/        WebSocket gateway
       cli/             staff bootstrap, network check
     test/              unit and end-to-end suites; test doubles live only here
@@ -106,7 +109,7 @@ apps/
     src/components/    shell, primitives, charts
     src/lib/           API client, session, formatting
 docs/                  this file, status, deployment, provider notes
-infra/                 compose file and Dockerfiles
+infra/                 compose file, Dockerfiles, Prometheus rules
 .github/workflows/     CI
 ```
 
@@ -132,13 +135,17 @@ erDiagram
   JournalEntry ||--|{ JournalLine : contains
   Transaction ||--o{ ReconciliationException : "breaks into"
   Organization ||--o{ AuditLog : records
+  FinancialAccount ||--o{ Deposit : receives
+  Organization ||--o{ AccessRequest : "members and recoveries"
+  Organization ||--o{ ApiClient : "lets read"
+  Organization ||--o| IdentityProvider : "signs in with"
 ```
 
 - **Money** is `numeric(38,18)` in Postgres, `Decimal` in code and a string in JSON. Never a float.
 - **Idempotency**: unique `(organizationId, idempotencyKey)` plus a request hash. Reusing a key with a
   different body is an error, not a replay.
 - **Append-only tables**: `AuditLog`, `TransactionEvent`, `Approval`, `ComplianceCheck`,
-  `BalanceSnapshot`, `JournalEntry`, `JournalLine`. Triggers reject update, delete and truncate.
+  `BalanceSnapshot`, `Deposit`, `JournalEntry`, `JournalLine`. Triggers reject update, delete and truncate.
 - **Balanced ledger**: a deferred constraint trigger rejects a commit where any journal entry does not
   net to zero for each asset.
 - **Users** belong to one institution, or to none if they are platform staff. A person working for two
@@ -202,7 +209,7 @@ No simulated adapter ships in `src/`.
 | Route | Purpose |
 |---|---|
 | `/overview` | Portfolio value, pending work, recent transactions, integration state |
-| `/banking` | Bank accounts, provider balances, payment initiation |
+| `/banking` | Bank accounts, provider balances, incoming payments, payment initiation |
 | `/investments` | Custodied holdings, redemption requests |
 | `/digital-assets` | Holdings by asset and network, conversions |
 | `/wallets` | Custody and watch-only wallets, network status |
@@ -210,7 +217,7 @@ No simulated adapter ships in `src/`.
 | `/treasury` | Liquidity by asset, committed outflows, exceptions |
 | `/compliance` | KYB, owners, source of funds, counterparties; staff review queue |
 | `/reports` | Exports and audit verification |
-| `/settings` | Members, invitations, security, integrations |
+| `/settings` | Members and their approval, single sign-on, software access, integrations |
 | `/login`, `/invite`, `/recover` | Sign-in with mandatory MFA enrolment; one-time invitation and recovery links |
 
 The access token stays in memory and the refresh token in an `HttpOnly` cookie. Every figure carries its
@@ -234,10 +241,17 @@ source and age; a missing figure says why it is missing and is never shown as ze
 - **Authentication**: argon2id passwords; mandatory TOTP with replay protection; 15-minute JWT bound to a
   server-side session; rotating refresh tokens where reuse revokes the whole session family.
 - **Step-up**: each approval and each compliance decision needs a fresh TOTP code.
-- **Recovery**: only platform compliance can issue a link, with a TOTP code and a written identity check, and never for
-  themselves. It works once, for one hour, replaces password and authenticator and ends every session. The account can then
+- **Recovery**: one platform compliance officer asks, with a TOTP code and a written identity check, and a second one approves.
+  Neither can do it for themselves. The link works once, for one hour, replaces password and authenticator and ends every session. The account can then
   only read for 24 hours, enforced in the guard for every route, while the whole institution sees a notice. Institution
   administrators cannot issue one, because they could take over an approver.
+- **New members**: an administrator proposes; another administrator or an approver confirms every role except auditor. Nothing
+  exists for that person until then. A database constraint refuses one person in both parts. Platform staff decide only
+  while an institution has nobody else who can.
+- **Single sign-on**: OpenID Connect with PKCE, state and nonce, per institution. It replaces the password, never the TOTP code,
+  matches people inside that institution only, and cannot enrol an authenticator. Issuers come from an operator's list.
+- **Software clients**: OAuth 2.0 client credentials, read-only scopes, refused on every method but GET, checked on each request
+  so that revoking works at once.
 - **Authorization**: role permissions checked on every route, denied by default. Platform staff and
   institution users are separate populations; an institution can never clear its own hold.
 - **Multi-party control**: approvals required rise with value (default 1, then 2 from USD 100,000) and
@@ -294,6 +308,5 @@ authority is done by a named officer outside the system; the platform never clai
 | 9 | Penetration test, load test, disaster recovery drill | Independent report closed |
 | 10 | Production launch | Licences, contracts and compliance sign-off in place |
 
-Deferred beyond the first build: enterprise SSO (OIDC) and machine clients (OAuth 2.0 client
-credentials), row-level security, provider webhooks (polling is authoritative today), document storage,
+Deferred beyond the first build: row-level security, provider webhooks (polling is authoritative today), document storage,
 Travel Rule messaging, passkeys, and external anchoring of the audit chain.

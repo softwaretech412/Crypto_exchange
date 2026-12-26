@@ -22,8 +22,10 @@ export class AcceptInviteDto {
   @Length(14, 200, { message: 'Use at least 14 characters' }) password: string;
 }
 
-const COOKIE = 'treasury_refresh';
+export const COOKIE = 'treasury_refresh';
 const strict = { default: { limit: 10, ttl: 60_000 } };
+
+export const refreshCookie = (env: Env): CookieOptions => ({ httpOnly: true, sameSite: 'strict', secure: env.WEB_ORIGIN.startsWith('https://'), path: '/api/v1/auth', maxAge: 12 * 3_600_000 });
 
 @ApiTags('auth')
 @Controller('auth')
@@ -77,7 +79,13 @@ export class AuthController {
     return this.auth.enableMfa(p, dto.otp);
   }
 
+  /** Second step after single sign-on. */
+  @ApiBearerAuth() @Allow('self') @MfaExempt() @Throttle(strict) @HttpCode(200) @Post('mfa/verify')
+  verify(@Caller() p: Principal, @Body() dto: OtpDto) {
+    return this.auth.verifyMfa(p, dto.otp);
+  }
+
   private cookie(): CookieOptions {
-    return { httpOnly: true, sameSite: 'strict', secure: this.env.WEB_ORIGIN.startsWith('https://'), path: '/api/v1/auth', maxAge: 12 * 3_600_000 };
+    return refreshCookie(this.env);
   }
 }

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
 import { BalancesService } from '../accounts/balances.service.js';
+import { DepositsService } from '../accounts/deposits.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { Principal } from '../auth/auth.service.js';
 import { conflict, notFound, ProviderError } from '../common/errors.js';
@@ -32,7 +33,7 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
   private balancesAt = 0;
 
   constructor(
-    private readonly db: PrismaService, private readonly integrations: Integrations, private readonly balances: BalancesService, private readonly transactions: TransactionsService,
+    private readonly db: PrismaService, private readonly integrations: Integrations, private readonly balances: BalancesService, private readonly deposits: DepositsService, private readonly transactions: TransactionsService,
     private readonly ledger: LedgerService, private readonly audit: AuditService, private readonly realtime: RealtimeGateway, @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -55,8 +56,12 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
     await this.each('RECONCILED', (t) => this.watchReturn(t), new Date(Date.now() - RETURN_CHECK_MS), { kind: 'FIAT_PAYMENT', settledAt: { gt: new Date(Date.now() - RETURN_WINDOW_MS) } });
     if (Date.now() - this.balancesAt > BALANCE_EVERY_MS) {
       this.balancesAt = Date.now();
-      for (const a of await this.db.financialAccount.findMany()) await this.balances.refresh(a).catch((e: Error) => this.log.warn(`Balance of ${a.id}: ${e.message}`));
+      for (const a of await this.db.financialAccount.findMany()) {
+        await this.balances.refresh(a).catch((e: Error) => this.log.warn(`Balance of ${a.id}: ${e.message}`));
+        await this.deposits.sync(a).catch((e: Error) => this.log.warn(`Deposits of ${a.id}: ${e.message}`));
+      }
     }
+    await this.db.heartbeat.upsert({ where: { name: 'worker' }, create: { name: 'worker', at: new Date() }, update: { at: new Date() } });
   }
 
   // ---------------------------------------------------------------- 6. execution

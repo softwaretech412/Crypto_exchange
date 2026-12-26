@@ -47,7 +47,7 @@ function SessionProvider({ wsOrigin, children }: { wsOrigin: string; children: R
     let timer: ReturnType<typeof setTimeout>;
     socket.on('ready', () => setLive(true));
     socket.on('disconnect', (why) => { setLive(false); if (why === 'io server disconnect') timer = setTimeout(() => void refresh().then(() => socket.connect(), () => setMe(null)), 2000); });
-    socket.on('transaction', () => void queries.invalidateQueries());
+    for (const event of ['transaction', 'deposit']) socket.on(event, () => void queries.invalidateQueries());
     return () => { clearTimeout(timer); socket.close(); };
   }, [ready, wsOrigin, queries]);
 

@@ -43,6 +43,12 @@ const schema = z
         return z.NEVER;
       }
     }),
+    SMTP_URL: z.preprocess(blank, z.url({ protocol: /^smtps?$/ }).optional()),
+    EMAIL_FROM: optional,
+    ALERT_EMAIL: z.preprocess(blank, z.email().optional()),
+    METRICS_TOKEN: z.preprocess(blank, z.string().min(32).optional()),
+    /** Identity providers that institutions may use. A leading dot allows every name below it. */
+    OIDC_ISSUER_HOSTS: z.preprocess(blank, z.string().default('login.microsoftonline.com,accounts.google.com,.okta.com,.auth0.com,.onelogin.com')).transform((s) => (s as string).split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)),
     OPENSANCTIONS_API_KEY: optional,
     RATES_PROVIDER: z.preprocess(blank, z.enum(['coinbase']).optional()),
     ETHEREUM_RPC_URL: url,
@@ -55,7 +61,10 @@ const schema = z
     const need = (ok: boolean, path: string, message: string) => ok || ctx.addIssue({ code: 'custom', path: [path], message });
     need(!e.MODERN_TREASURY_ORG_ID === !e.MODERN_TREASURY_API_KEY, 'MODERN_TREASURY_API_KEY', 'set it together with MODERN_TREASURY_ORG_ID');
     need(!e.MODERN_TREASURY_API_KEY || isTimeZone(e.MODERN_TREASURY_TIMEZONE), 'MODERN_TREASURY_TIMEZONE', 'must be the bank time zone, e.g. America/New_York');
+    need(!e.SMTP_URL === !e.EMAIL_FROM, 'EMAIL_FROM', 'set it together with SMTP_URL');
+    need(!e.ALERT_EMAIL || !!e.SMTP_URL, 'SMTP_URL', 'needed to send alerts to ALERT_EMAIL');
     if (e.APP_ENV !== 'production') return;
+    need(!!e.SMTP_URL, 'SMTP_URL', 'required in production, so that nobody handles another person\'s sign-in link');
     need(!!e.REDIS_URL, 'REDIS_URL', 'required in production');
     need(e.WEB_ORIGIN.startsWith('https://'), 'WEB_ORIGIN', 'must be https in production');
     need(e.PROHIBITED_COUNTRIES.length > 0, 'PROHIBITED_COUNTRIES', 'required in production');

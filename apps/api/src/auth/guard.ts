@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { AppError, forbidden } from '../common/errors.js';
 import { AuthService, type OrgPrincipal, type Principal } from './auth.service.js';
-import { type Permission, ROLE_PERMISSIONS } from './permissions.js';
+import type { Permission } from './permissions.js';
 
 export const Public = () => SetMetadata('public', true);
 export const MfaExempt = () => SetMetadata('mfaExempt', true);
@@ -33,7 +33,8 @@ export class AuthGuard implements CanActivate {
     const principal = { ...(await this.auth.authenticate(token)), ip: req.ip };
     if (!principal.mfa && !meta<boolean>('mfaExempt')) throw forbidden('Set up your authenticator app first', 'MFA_ENROLMENT_REQUIRED');
     const needed = meta<Permission>('permission');
-    if (!needed || !ROLE_PERMISSIONS[principal.role].includes(needed)) throw forbidden('Your role does not allow this');
+    if (!needed || !principal.permissions.includes(needed)) throw forbidden(principal.isClient ? 'This client was not given that permission' : 'Your role does not allow this');
+    if (principal.isClient && req.method !== 'GET') throw forbidden('Software clients can only read');
     if (principal.heldUntil && needed !== 'self' && req.method !== 'GET') throw forbidden(`This account was recovered recently, so it can only view until ${principal.heldUntil.toISOString().slice(0, 16).replace('T', ' ')} UTC`, 'RECOVERY_HOLD');
     req.principal = principal;
     return true;

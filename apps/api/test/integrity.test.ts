@@ -29,6 +29,19 @@ describe('database rules', () => {
     await refused(h.db.$executeRawUnsafe(`UPDATE "Transaction" SET "status" = 'AUTHORIZED' WHERE id = '${t.id}'`), /quorum/);
     await refused(h.db.approval.create({ data: { transactionId: t.id, userId: o.treasurer.id, approved: true } }), /Initiator cannot approve/);
   });
+  it('refuses access decided by one person, and changed deposits', async () => {
+    const o = await h.fundedOrganization();
+    const later = new Date(Date.now() + 60_000);
+    const r = await h.db.accessRequest.create({ data: { kind: 'INVITATION', organizationId: o.org.id, email: 'x@example.test', fullName: 'X', role: 'APPROVER', requestedById: o.admin.id, expiresAt: later } });
+    await refused(h.db.accessRequest.update({ where: { id: r.id }, data: { status: 'APPROVED', decidedById: o.admin.id, decidedAt: later } }), /access_two_people/);
+    await refused(h.db.accessRequest.update({ where: { id: r.id }, data: { status: 'APPROVED' } }), /access_decision_named/);
+    await refused(h.db.accessRequest.create({ data: { kind: 'RECOVERY', userId: o.approver.id, email: 'x', fullName: 'X', role: 'APPROVER', requestedById: o.admin.id, decidedById: o.approver.id, expiresAt: later } }), /access_two_people/);
+    const deposit = { organizationId: o.org.id, accountId: o.bank.id, asset: 'USD', source: 'x', occurredAt: later };
+    await refused(h.db.deposit.create({ data: { ...deposit, externalId: 'a', amount: 0 } }), /deposit_positive/);
+    await h.db.deposit.create({ data: { ...deposit, externalId: 'b', amount: 5 } });
+    await refused(h.db.deposit.updateMany({ data: { amount: 9 } }), /append-only/);
+    await refused(h.db.deposit.deleteMany(), /append-only/);
+  });
   it('refuses an unbalanced journal', async () => {
     const o = await h.fundedOrganization();
     const { body: t } = await h.pay(o, '20');

@@ -30,6 +30,8 @@ npm run staff:create -w @treasury/api -- --email you@example.com --name "Your Na
 
 First steps in the app: register an institution, add an owner who controls the business, submit for verification,
 approve it as the compliance officer (use a second browser profile), then invite a treasurer and an approver.
+The first of these also needs the compliance officer's approval (Compliance, Access requests), because nobody else in the
+institution can confirm it yet. Then create the invitation link under Settings.
 
 ## Tests
 

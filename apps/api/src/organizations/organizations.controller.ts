@@ -2,12 +2,10 @@ import { Body, Controller, Delete, Get, HttpCode, Injectable, Module, Param, Par
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { hash } from '@node-rs/argon2';
-import { IsBoolean, IsDateString, IsEmail, IsIn, IsNumber, IsOptional, IsUrl, Length, Max, Min } from 'class-validator';
+import { IsBoolean, IsDateString, IsEmail, IsNumber, IsOptional, IsUrl, Length, Max, Min } from 'class-validator';
 import { AuditService } from '../audit/audit.service.js';
 import type { OrgPrincipal } from '../auth/auth.service.js';
 import { Allow, OrgCaller, Public } from '../auth/guard.js';
-import { ORG_ROLES } from '../auth/permissions.js';
-import { newToken, sha256 } from '../common/crypto.js';
 import { conflict, invalid, notFound } from '../common/errors.js';
 import { IsCountry, Text } from '../common/validation.js';
 import { PrismaService } from '../database/prisma.service.js';
@@ -32,13 +30,6 @@ export class OwnerDto {
   /** Reference of the identity document in your document store. */
   @Text(2, 200) documentRef: string;
 }
-export class InviteDto {
-  @IsEmail() email: string;
-  @Text(2, 100) fullName: string;
-  @IsIn(ORG_ROLES) role: (typeof ORG_ROLES)[number];
-}
-const INVITE_MS = 72 * 3_600_000;
-
 @Injectable()
 export class OrganizationsService {
   constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly integrations: Integrations) {}
@@ -102,17 +93,6 @@ export class OrganizationsService {
     return this.db.user.findMany({ where: { organizationId: p.organizationId }, select: { id: true, email: true, fullName: true, role: true, status: true, mfaEnabledAt: true, createdAt: true }, orderBy: { createdAt: 'asc' } });
   }
 
-  /** The link is returned once because no email provider is connected. Only its hash is stored. */
-  async invite(p: OrgPrincipal, d: InviteDto) {
-    const token = newToken();
-    const user = await this.db.$transaction(async (tx) => {
-      const u = await tx.user.create({ data: { organizationId: p.organizationId, email: d.email.toLowerCase(), fullName: d.fullName, role: d.role, inviteTokenHash: sha256(token), inviteExpiresAt: new Date(Date.now() + INVITE_MS) } });
-      await this.audit.record(tx, { organizationId: p.organizationId, actorId: p.userId, action: 'member.invited', entityType: 'User', entityId: u.id, data: { role: d.role }, ip: p.ip });
-      return u;
-    });
-    return { id: user.id, inviteToken: token, expiresAt: user.inviteExpiresAt };
-  }
-
   async disable(p: OrgPrincipal, id: string) {
     if (id === p.userId) throw invalid('You cannot disable yourself');
     await this.db.$transaction(async (tx) => {
@@ -139,7 +119,6 @@ export class OrganizationsController {
   @ApiBearerAuth() @Allow('kyb:manage') @Post('me/owners') addOwner(@OrgCaller() p: OrgPrincipal, @Body() d: OwnerDto) { return this.svc.addOwner(p, d); }
   @ApiBearerAuth() @Allow('kyb:manage') @HttpCode(204) @Delete('me/owners/:id') removeOwner(@OrgCaller() p: OrgPrincipal, @Param('id', ParseUUIDPipe) id: string) { return this.svc.removeOwner(p, id); }
   @ApiBearerAuth() @Allow('org:read') @Get('me/members') members(@OrgCaller() p: OrgPrincipal) { return this.svc.members(p); }
-  @ApiBearerAuth() @Allow('members:manage') @Post('me/members') invite(@OrgCaller() p: OrgPrincipal, @Body() d: InviteDto) { return this.svc.invite(p, d); }
   @ApiBearerAuth() @Allow('members:manage') @HttpCode(204) @Delete('me/members/:id') disable(@OrgCaller() p: OrgPrincipal, @Param('id', ParseUUIDPipe) id: string) { return this.svc.disable(p, id); }
 }
 

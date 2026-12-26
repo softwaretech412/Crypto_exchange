@@ -1,0 +1,44 @@
+# The same limits as problems() in apps/api/src/ops/ops.module.ts, plus what a server cannot notice about itself.
+groups:
+  - name: treasury
+    rules:
+      - alert: ApiDown
+        expr: up{job="treasury"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "A treasury server does not answer" }
+      - alert: NeedsReview
+        expr: max(treasury_transactions{status="NEEDS_REVIEW"}) > 0
+        labels: { severity: critical }
+        annotations: { summary: "A payment has an unknown outcome or came back. See Compliance, Needs review" }
+      - alert: ApprovedNotSent
+        expr: max(treasury_transaction_oldest_seconds{status="AUTHORIZED"}) > 600
+        labels: { severity: critical }
+        annotations: { summary: "An approved transaction has waited more than 10 minutes" }
+      - alert: SettlementOverdue
+        expr: max(treasury_transaction_oldest_seconds{status="SUBMITTED"}) > 172800
+        labels: { severity: warning }
+        annotations: { summary: "No settlement confirmation after 48 hours" }
+      - alert: WorkerSilent
+        expr: max(treasury_worker_silence_seconds) > 300 or max(treasury_worker_silence_seconds) < 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "The worker is not finishing rounds, so payments are not sent or followed" }
+      - alert: BalancesStale
+        expr: max(treasury_accounts_without_recent_balance) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "A provider has reported no balance for more than an hour" }
+      - alert: SessionTokenReused
+        expr: max(treasury_security_events_last_hour{event="auth.refresh_reuse_detected"}) > 0
+        labels: { severity: critical }
+        annotations: { summary: "A used session token was presented again. It may have been copied" }
+      - alert: ManyLockouts
+        expr: max(treasury_security_events_last_hour{event="auth.locked"}) >= 5
+        labels: { severity: warning }
+        annotations: { summary: "Many accounts were locked in the last hour" }
+      - alert: ServerErrors
+        expr: sum(rate(treasury_http_request_duration_seconds_count{status=~"5.."}[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Requests are failing with server errors" }

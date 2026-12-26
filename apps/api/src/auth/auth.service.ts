@@ -4,18 +4,21 @@ import { hash, verify } from '@node-rs/argon2';
 import { randomBytes } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
 import { base32, decrypt, encrypt, matchTotp, newToken, sha256 } from '../common/crypto.js';
-import { AppError, conflict, forbidden, invalid, notFound } from '../common/errors.js';
+import { AppError, conflict, forbidden, invalid } from '../common/errors.js';
 import { ENV, type Env } from '../config/env.js';
-import { PrismaService } from '../database/prisma.service.js';
+import { PrismaService, type Tx } from '../database/prisma.service.js';
 import type { User, UserRole } from '../generated/prisma/client.js';
-import { ROLE_PERMISSIONS } from './permissions.js';
-import { heldUntil, HOLD_MS, issueRecovery } from './recovery.js';
+import { MailerService } from '../mail/mailer.service.js';
+import { CLIENT_SCOPES, type Permission, ROLE_PERMISSIONS } from './permissions.js';
+import { heldUntil, HOLD_MS } from './recovery.js';
 
 export interface Principal {
   userId: string;
   sessionId: string;
   organizationId: string | null;
-  role: UserRole;
+  permissions: readonly Permission[];
+  /** Software, not a person. `userId` is then the client's ID. */
+  isClient?: boolean;
   mfa: boolean;
   /** Read-only until then, because the account was just recovered. */
   heldUntil: Date | null;
@@ -41,6 +44,7 @@ export class AuthService {
     private readonly db: PrismaService,
     private readonly jwt: JwtService,
     private readonly audit: AuditService,
+    private readonly mailer: MailerService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -59,16 +63,42 @@ export class AuthService {
         throw badLogin();
       }
     }
+    // Only once the authenticator exists: it is set up after the first password sign-in.
+    if (user.mfaEnabledAt && user.organizationId && user.role !== 'ORG_ADMIN' && (await this.db.identityProvider.findFirst({ where: { organizationId: user.organizationId, required: true } })))
+      throw forbidden('Your institution requires single sign-on. Use "Sign in with your institution".', 'SSO_REQUIRED');
+    return this.openSession(user, meta, !!user.mfaEnabledAt);
+  }
+
+  /** Single sign-on proves who someone is at the institution. The authenticator is still asked for, by `verifyMfa`. */
+  async openSession(user: User, meta: { ip?: string; userAgent?: string }, mfaVerified: boolean) {
     const refresh = newToken();
     const session = await this.db.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null, ...(user.mfaEnabledAt && { recoveryTokenHash: null, recoveryExpiresAt: null }) } }); // Not locked out after all, so an open recovery link dies.
+      if (mfaVerified) await this.signedIn(tx, user.id);
+      else if (!user.mfaEnabledAt) await tx.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null } });
       const s = await tx.session.create({
-        data: { userId: user.id, refreshHash: sha256(refresh), mfaVerified: !!user.mfaEnabledAt, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300), expiresAt: new Date(Date.now() + SESSION_MS) },
+        data: { userId: user.id, refreshHash: sha256(refresh), mfaVerified, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300), expiresAt: new Date(Date.now() + SESSION_MS) },
       });
-      await this.audit.record(tx, { organizationId: user.organizationId, actorId: user.id, action: 'auth.login', entityType: 'Session', entityId: s.id, ip: meta.ip });
+      await this.audit.record(tx, { organizationId: user.organizationId, actorId: user.id, action: mfaVerified || !user.mfaEnabledAt ? 'auth.login' : 'auth.sso', entityType: 'Session', entityId: s.id, ip: meta.ip });
       return s;
     });
     return { refresh, ...this.issue(user, session.id, session.mfaVerified) };
+  }
+
+  /** Completes a single sign-on with the person's own authenticator. */
+  async verifyMfa(p: Principal, otp: string) {
+    await this.stepUp(p, otp);
+    await this.db.$transaction(async (tx) => {
+      await this.signedIn(tx, p.userId);
+      await tx.session.update({ where: { id: p.sessionId }, data: { mfaVerified: true } });
+      await this.audit.record(tx, { organizationId: p.organizationId, actorId: p.userId, action: 'auth.login', entityType: 'Session', entityId: p.sessionId, ip: p.ip });
+    });
+    return this.issue({ id: p.userId }, p.sessionId, true);
+  }
+
+  /** With both factors the person was not locked out after all, so an open recovery dies. */
+  private async signedIn(tx: Tx, userId: string) {
+    await tx.user.update({ where: { id: userId }, data: { failedLogins: 0, lockedUntil: null, recoveryTokenHash: null, recoveryExpiresAt: null } });
+    await tx.accessRequest.updateMany({ where: { userId, kind: 'RECOVERY', status: 'PENDING' }, data: { status: 'CANCELLED' } });
   }
 
   /** Rotates the refresh token. A replayed old token means it was copied, so the session is revoked. */
@@ -97,15 +127,28 @@ export class AuthService {
 
   /** Checks the token and the live session, so revocation and role changes take effect at once. */
   async authenticate(token: string): Promise<Principal> {
-    let sid: string;
+    let claims: { sid?: string; cid?: string };
     try {
-      ({ sid } = await this.jwt.verifyAsync<{ sid: string }>(token));
+      claims = await this.jwt.verifyAsync<{ sid?: string; cid?: string }>(token);
     } catch {
       throw expired();
     }
+    if (claims.cid) return this.authenticateClient(claims.cid);
+    const { sid } = claims;
+    if (!sid) throw expired();
     const s = await this.db.session.findUnique({ where: { id: sid }, include: { user: true } });
     if (!s || s.revokedAt || s.expiresAt < new Date() || s.user.status !== 'ACTIVE') throw expired();
-    return { userId: s.userId, sessionId: s.id, organizationId: s.user.organizationId, role: s.user.role, mfa: s.mfaVerified, heldUntil: heldUntil(s.user) };
+    return { userId: s.userId, sessionId: s.id, organizationId: s.user.organizationId, permissions: ROLE_PERMISSIONS[s.user.role], mfa: s.mfaVerified, heldUntil: heldUntil(s.user) };
+  }
+
+  /** Read again on every request, so a revoked client stops at once and not when its token runs out. */
+  private async authenticateClient(id: string): Promise<Principal> {
+    const c = await this.db.apiClient.findUnique({ where: { id } });
+    if (!c || c.revokedAt || c.expiresAt < new Date()) throw new AppError(401, 'CLIENT_REVOKED', 'This client no longer has access');
+    return { userId: c.id, sessionId: c.id, organizationId: c.organizationId, permissions: CLIENT_SCOPES.filter((x) => c.scopes.includes(x)), isClient: true, mfa: true, heldUntil: null };
+  }
+  issueClientToken(id: string) {
+    return { access_token: this.jwt.sign({ sub: id, cid: id }), token_type: 'Bearer', expires_in: ACCESS_TTL_S };
   }
 
   async setupMfa(p: Principal) {
@@ -152,23 +195,10 @@ export class AuthService {
     });
   }
 
-  /** Staff restore access for someone whose identity they have checked by other means. */
-  async issueRecovery(p: Principal, email: string, otp: string, note: string) {
-    await this.stepUp(p, otp);
-    return this.db.$transaction(async (tx) => {
-      const user = await tx.user.findUnique({ where: { email: email.toLowerCase() }, include: { organization: true } });
-      if (!user) throw notFound('User');
-      if (user.id === p.userId) throw forbidden('Someone else must recover your account');
-      const r = await issueRecovery(tx, this.audit, user, p.userId, p.ip);
-      await this.audit.staffNote(tx, p, 'User', user.id, 'RECOVERY_ISSUED', note);
-      return { recoveryToken: r.token, expiresAt: r.expiresAt, fullName: user.fullName, role: user.role, institution: user.organization?.legalName ?? null };
-    });
-  }
-
   /** Sets a new password and removes the old authenticator. Signing in then starts with setting up a new one. */
   async recover(token: string, password: string, ip?: string) {
     const passwordHash = await hash(password);
-    await this.db.$transaction(async (tx) => {
+    const user = await this.db.$transaction(async (tx) => {
       const h = sha256(token);
       const user = await tx.user.findUnique({ where: { recoveryTokenHash: h } });
       const { count } = await tx.user.updateMany({
@@ -178,7 +208,11 @@ export class AuthService {
       if (!user || !count) throw invalid('This recovery link is invalid, used or expired', 'INVALID_RECOVERY');
       await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
       await this.audit.record(tx, { organizationId: user.organizationId, actorId: user.id, action: 'auth.recovered', entityType: 'User', entityId: user.id, ip });
+      return user;
     });
+    const admins = user.organizationId ? await this.db.user.findMany({ where: { organizationId: user.organizationId, role: 'ORG_ADMIN', status: 'ACTIVE' } }) : [];
+    const told = `The password and authenticator of ${user.fullName} (${user.email}) were just replaced with a recovery link. The account can only view for 24 hours.\n\nIf this was not expected, an administrator should disable the member under Settings now.`;
+    for (const to of new Set([user.email, ...admins.map((a) => a.email)])) this.mailer.notify(to, 'An account was recovered', told);
   }
 
   async me(p: Principal) {
@@ -187,7 +221,7 @@ export class AuthService {
     const recoveries = u.organizationId ? await this.db.user.findMany({ where: { organizationId: u.organizationId, status: 'ACTIVE', OR: [{ recoveryExpiresAt: { gt: new Date() } }, { recoveredAt: { gt: new Date(Date.now() - HOLD_MS) } }] }, select: { id: true, fullName: true, role: true } }) : [];
     return {
       heldUntil: p.heldUntil, recoveries,
-      id: u.id, email: u.email, fullName: u.fullName, role: u.role, mfa: p.mfa, permissions: ROLE_PERMISSIONS[u.role],
+      id: u.id, email: u.email, fullName: u.fullName, role: u.role, mfa: p.mfa, mfaSetUp: !!u.mfaEnabledAt, permissions: ROLE_PERMISSIONS[u.role],
       environment: this.env.APP_ENV,
       organization: u.organization && { id: u.organization.id, legalName: u.organization.legalName, status: u.organization.status },
     };

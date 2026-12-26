@@ -1,6 +1,7 @@
 'use client';
 import { AccountList, NotConnected } from '@/components/accounts';
 import { Counterparties } from '@/components/counterparties';
+import { Deposits } from '@/components/deposits';
 import { NewTransaction, TxTable } from '@/components/transactions';
 import { Empty, FormDialog, Load, PageHead, Panel } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -16,6 +17,7 @@ export default function Banking() {
     <div className="space-y-4">
       <Panel flush title="Bank accounts" note="Balances come from the bank through the provider. They cannot be entered here."><Load q={accounts}>{(d) => <AccountList accounts={d} empty={on?.connected ? <Empty title="No bank accounts yet" /> : <NotConnected what="banking provider">The platform operator must connect a banking provider before accounts, payments or SWIFT wires are available.</NotConnected>} />}</Load></Panel>
       <Panel flush title="Payments"><Load q={payments}>{(d) => <TxTable rows={d.items} empty="No payments yet" />}</Load></Panel>
+      <Deposits from="BANK" />
       <Counterparties kind="BANK" />
     </div></>;
 }

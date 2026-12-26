@@ -12,6 +12,10 @@ x-api-env: &api-env
   PROHIBITED_COUNTRIES: CU,IR,KP,SY
   HIGH_RISK_COUNTRIES: AF,BY,MM,RU,VE,YE
   RATES_PROVIDER: coinbase
+  SMTP_URL: ${SMTP_URL:-}
+  EMAIL_FROM: ${EMAIL_FROM:-}
+  ALERT_EMAIL: ${ALERT_EMAIL:-}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
   ETHEREUM_RPC_URL: https://ethereum-sepolia-rpc.publicnode.com
   POLYGON_RPC_URL: https://polygon-amoy-bor-rpc.publicnode.com
   BSC_RPC_URL: https://bsc-testnet-rpc.publicnode.com

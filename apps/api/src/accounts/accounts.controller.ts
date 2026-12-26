@@ -14,6 +14,7 @@ import { isValidAddress, network, networkIds, normalizeAddress } from '../integr
 import type { VerifiedAccount } from '../integrations/ports.js';
 import { Integrations } from '../integrations/registry.js';
 import { BalancesService } from './balances.service.js';
+import { DepositsService } from './deposits.service.js';
 
 export class ConnectAccountDto {
   @Text(2, 100) label: string;
@@ -39,7 +40,7 @@ export class AccountQuery {
 
 @Injectable()
 export class AccountsService {
-  constructor(private readonly db: PrismaService, private readonly integrations: Integrations, private readonly balances: BalancesService, private readonly audit: AuditService, @Inject(ENV) private readonly env: Env) {}
+  constructor(private readonly db: PrismaService, private readonly integrations: Integrations, private readonly balances: BalancesService, private readonly deposits: DepositsService, private readonly audit: AuditService, @Inject(ENV) private readonly env: Env) {}
 
   async connect(p: OrgPrincipal, kind: 'BANK' | 'CUSTODY_WALLET' | 'INVESTMENT', dto: ConnectAccountDto & { network?: string }) {
     await this.requireApprovedOrg(p);
@@ -102,6 +103,7 @@ export class AccountsService {
       await this.audit.record(tx, { organizationId: p.organizationId, actorId: p.userId, action: 'account.connected', entityType: 'FinancialAccount', entityId: row.id, data: { kind: row.kind, provider: row.provider, externalId: row.externalId }, ip: p.ip });
       return row;
     });
+    await this.deposits.sync(a).catch(() => undefined); // Sets where reading starts; the worker retries it.
     // The account is saved either way; the worker retries a balance that is not available yet.
     const balances = await this.balances.refresh(a).catch(() => []);
     return { ...a, balances };
@@ -131,5 +133,16 @@ export class AccountsController {
   @Allow('accounts:read') @Post(':id/refresh') async refresh(@OrgCaller() p: OrgPrincipal, @Param('id', ParseUUIDPipe) id: string) { return this.balances.refresh(await this.accounts.get(p, id)); }
 }
 
-@Module({ controllers: [AccountsController], providers: [AccountsService, BalancesService], exports: [BalancesService] })
+export class DepositQuery {
+  @IsOptional() @IsIn(['BANK', 'CHAIN']) from?: 'BANK' | 'CHAIN';
+}
+@ApiTags('accounts') @ApiBearerAuth()
+@Controller('deposits')
+export class DepositsController {
+  constructor(private readonly deposits: DepositsService) {}
+  /** The latest 100 arrivals. Older ones are in the export. */
+  @Allow('accounts:read') @Get() list(@OrgCaller() p: OrgPrincipal, @Query() q: DepositQuery) { return this.deposits.list(p.organizationId, q.from); }
+}
+
+@Module({ controllers: [AccountsController, DepositsController], providers: [AccountsService, BalancesService, DepositsService], exports: [BalancesService, DepositsService] })
 export class AccountsModule {}

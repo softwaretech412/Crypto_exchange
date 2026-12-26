@@ -41,7 +41,7 @@ describe('crypto', () => {
 
 describe('configuration', () => {
   it('refuses unsafe production settings and never prints values', () => {
-    assert.throws(() => loadEnv({ ...base, APP_ENV: 'production' }), /REDIS_URL[\s\S]*WEB_ORIGIN/);
+    assert.throws(() => loadEnv({ ...base, APP_ENV: 'production' }), /SMTP_URL[\s\S]*REDIS_URL[\s\S]*WEB_ORIGIN/);
     assert.throws(() => loadEnv({ ...base, JWT_SECRET: 'hunter2' }), (e: Error) => e.message.includes('JWT_SECRET') && !e.message.includes('hunter2'));
   });
 });
@@ -238,6 +238,72 @@ describe('provider adapters against a local server', () => {
     assert.equal((await os.screen({ partyType: 'COMPANY', name: 'X', country: 'DE' })).matches.length, 1);
     assert.equal(last.headers.authorization, 'ApiKey k');
     await assert.rejects(os.screen({ partyType: 'COMPANY', name: 'X', country: 'DE', address: '0x1' }), /not answered/);
+  });
+
+  it('Modern Treasury: lists posted arrivals, marks returns, and reads late days again', async () => {
+    const mt = new ModernTreasuryAdapter({ ...loadEnv(base), MODERN_TREASURY_TIMEZONE: 'America/New_York' } as Env, url());
+    const asked: URLSearchParams[] = [];
+    const t = (id: string, over = {}) => ({ id, amount: 1050, currency: 'USD', direction: 'credit', posted: true, as_of_date: '2026-12-24', as_of_time: '12:30', as_of_timezone: null, live_mode: false, ...over });
+    respond = (r) => { const q = new URL(r.url!, url()).searchParams; asked.push(q); return { body: q.has('transactable_type') ? [t('b')] : [t('a', { vendor_description: 'INVOICE 7' }), t('b'), t('pending', { posted: false })] }; };
+    const since = new Date('2026-12-01T03:00:00Z'); // Still 30 November in New York.
+    const { items } = await mt.listIncoming('acc', null, since);
+    assert.deepEqual(items.map((i) => [i.externalId, i.amount.toFixed(2), i.isReturn, i.description, i.occurredAt.toISOString()]), [['a', '10.50', false, 'INVOICE 7', '2026-12-24T17:30:00.000Z'], ['b', '10.50', true, undefined, '2026-12-24T17:30:00.000Z']]);
+    assert.deepEqual([asked[0]!.get('as_of_date_start'), asked[0]!.get('posted'), asked[0]!.get('direction')], ['2026-11-30', 'true', 'credit']);
+    await mt.listIncoming('acc', '2026-12-20', since);
+    assert.equal(asked.at(-1)!.get('as_of_date_start'), '2026-12-10');
+    await mt.listIncoming('acc', '2026-12-05', since);
+    assert.equal(asked.at(-1)!.get('as_of_date_start'), '2026-11-30', 'never before the account was connected');
+    respond = () => ({ body: [t('a', { currency: 'USDC' })] });
+    await assert.rejects(mt.listIncoming('acc', null, since), /not supported/);
+  });
+
+  it('EVM: lists final token arrivals in ranges and ignores imitation transfers', async () => {
+    const me = '0x000000000000000000000000000000000000dEaD';
+    const usdc = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238';
+    const topic = (a: string) => `0x${a.slice(2).toLowerCase().padStart(64, '0')}`;
+    const ranges: [number, number][] = [];
+    const log = (n: number, data: string, from = '0x' + '11'.repeat(20)) => ({ address: usdc.toLowerCase(), topics: ['t', topic(from), topic(me)], data, blockNumber: `0x${n.toString(16)}`, transactionHash: `0xh${n}`, logIndex: '0x2' });
+    respond = (_, body) => {
+      const { method, params } = JSON.parse(body) as { method: string; params: [{ fromBlock: string; toBlock: string }] };
+      if (method === 'eth_getLogs') {
+        const [a, b] = [Number(params[0].fromBlock), Number(params[0].toBlock)];
+        ranges.push([a, b]);
+        return { body: { result: [log(1500, '0xf4240'), log(1600, '0x0'), log(1700, '0x5', me)].filter((l) => Number(l.blockNumber) >= a && Number(l.blockNumber) <= b) } };
+      }
+      return { body: { result: { eth_chainId: '0xaa36a7', eth_blockNumber: '0x9c4', eth_getBlockByNumber: { timestamp: '0x5f5e100' } }[method] } }; // Head is 2500.
+    };
+    const evm = new EvmAdapter('ethereum', url(), loadEnv(base));
+    assert.deepEqual(await evm.listIncoming(me, null), { items: [], cursor: '2437' }, 'starts now, at a final block');
+    const { items, cursor } = await evm.listIncoming(me, '1000');
+    assert.deepEqual([ranges, cursor], [[[1001, 2000], [2001, 2437]], '2437']);
+    assert.deepEqual(items.map((i) => [i.externalId, i.asset, i.amount.toFixed(), i.occurredAt.getTime()]), [['0xh1500:2', 'USDC', '1', 1e11]]);
+  });
+
+  it('Bitcoin: lists final arrivals after the last one read, without our own change', async () => {
+    const tx = (txid: string, h: number, out: number, spent = 0) => ({ txid, vin: [{ prevout: spent ? { scriptpubkey_address: 'me', value: spent } : { scriptpubkey_address: 'them', value: 9e9 } }], vout: [{ scriptpubkey_address: 'me', value: out }, { scriptpubkey_address: 'them', value: 1 }], status: { block_height: h, block_time: 1000 } });
+    const server = createServer((r, res) => {
+      const reply: Record<string, string> = { '/block-height/0': '00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043', '/blocks/tip/height': '100', '/address/me/txs/chain': JSON.stringify([tx('new', 97, 5), tx('good', 95, 70_000), tx('change', 94, 10, 50)]), '/address/me/txs/chain/change': JSON.stringify([tx('more', 93, 8), tx('old', 90, 3)]) };
+      res.writeHead(reply[r.url!] ? 200 : 404).end(reply[r.url!]);
+    }).listen(0);
+    after(() => server.close());
+    const btc = new BitcoinAdapter('bitcoin', `http://127.0.0.1:${(server.address() as AddressInfo).port}`, loadEnv(base));
+    assert.equal((await btc.listIncoming('me', null)).cursor, '95');
+    const r = await btc.listIncoming('me', '90');
+    assert.deepEqual([r.cursor, r.items.map((i) => [i.externalId, i.amount.toFixed(), i.sender])], ['95', [['good', '0.0007', 'them'], ['more', '0.00000008', 'them']]]);
+  });
+
+  it('Solana: lists what the wallet gained, including through its token account', async () => {
+    const mint = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+    const held = (amount: string) => [{ mint, owner: 'me', uiTokenAmount: { amount } }];
+    const tx = (slot: number, sol: [number, number], usdc: [string, string]) => ({ slot, blockTime: 1000, transaction: { message: { accountKeys: [{ pubkey: 'payer' }, { pubkey: 'me' }] } }, meta: { err: null, preBalances: [9, sol[0]], postBalances: [9, sol[1]], preTokenBalances: held(usdc[0]), postTokenBalances: held(usdc[1]) } });
+    respond = (_, body) => {
+      const { method, params } = JSON.parse(body) as { method: string; params: [string] };
+      const sigs: Record<string, unknown[]> = { me: [{ signature: 's3', slot: 30, err: null }, { signature: 'bad', slot: 25, err: {} }, { signature: 'old', slot: 5, err: null }], ata: [{ signature: 's2', slot: 20, err: null }] };
+      const txs: Record<string, unknown> = { s3: tx(30, [1e9, 3e9], ['0', '0']), s2: tx(20, [5, 5], ['1000000', '2500000']) };
+      return { body: { result: { getGenesisHash: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG', getSlot: 40, getTokenAccountsByOwner: { value: [{ pubkey: 'ata' }] }, getSignaturesForAddress: sigs[params[0]], getTransaction: txs[params[0]] }[method] } };
+    };
+    const r = await new SolanaAdapter('solana', url(), loadEnv(base)).listIncoming('me', '10');
+    assert.deepEqual([r.cursor, r.items.map((i) => [i.externalId, i.amount.toFixed()])], ['40', [['s2:USDC', '1.5'], ['s3:SOL', '2']]]);
   });
 
   it('EVM: verifies recipient and amount, and refuses mainnet in sandbox', async () => {

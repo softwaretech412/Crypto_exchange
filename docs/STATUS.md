@@ -8,7 +8,11 @@ screening contract is connected, and nothing has had an independent security rev
 | Area | State |
 |---|---|
 | Accounts, roles, mandatory MFA, sessions | Working, tested |
-| Account recovery (lost password or authenticator) | Working, tested. Staff issue a one-time link, then the account is view-only for 24 hours |
+| Account recovery (lost password or authenticator) | Working, tested. One officer asks, a second approves, then the account is view-only for 24 hours |
+| New members | Working, tested. Every role except auditor needs a second person's approval; platform staff decide only while the institution has nobody else who can |
+| Incoming deposits | Working. Bank arrivals and returns read from the real Modern Treasury sandbox; token and BTC arrivals read from Sepolia, Polygon Amoy, Bitcoin testnet4 and Solana devnet on 25 December 2026. Native SOL and BNB Chain tokens are tested with a stand-in only |
+| Software access (OAuth 2.0 client credentials) | Working, tested. Read only |
+| Metrics, alert emails, Prometheus rules | Working, tested. The rules file has not been loaded into a real Prometheus |
 | Institution onboarding, owners, KYB decisions | Working. Documents are references only; there is no file storage |
 | Transaction lifecycle, approvals, idempotency | Working, tested including races, lost responses and refusals |
 | Compliance rules, holds, alerts, source of funds | Working, tested. Policy values are placeholders |
@@ -26,27 +30,29 @@ screening contract is connected, and nothing has had an independent security rev
 | Modern Treasury adapter | USD wires proven in its real sandbox on 25 December 2026, see [MODERN_TREASURY.md](MODERN_TREASURY.md). EUR, international wires and live mode are untested |
 | Fireblocks adapter | Written from its documentation and tested against a local server. Never run against its sandbox. Wallet creation and the vault `customerRefId` field were not confirmed in the pages read |
 | OpenSanctions adapter | Same. Whether wallet addresses are matched was not confirmed |
-| Docker images, compose file, CI workflow | Not run: Docker was not available |
-| Web development server | Page changes stalled in one session until the server was restarted; not reproduced since, cause unknown. Never seen in the production build |
+| Docker images, compose file | Not run: Docker was not available |
+| CI workflow | Never run. It used to wait for a branch called `main`; it now also runs on `master` |
+| Single sign-on (OpenID Connect) | Tested against a local identity provider that signs real tokens. Never run against Microsoft, Google or Okta |
+| Email | Tested against a local mail server. Never sent through a real one |
+| Web development server | Page changes stalled in one session until the server was restarted; not reproduced since. Possibly the idle-connection fault below |
+
+**Fixed on 25 December 2026: requests lost after a pause.** The API closed idle connections after 6 seconds, sooner than
+the web server in front of it expected, so the next request (a sign-in, for example) could hang for 30 seconds and fail.
+Idle connections now stay open for 75 seconds on both servers. A load balancer in front must use a shorter idle time.
 
 ## Not built
 
 - **Conversions and investment redemptions.** The full lifecycle exists, but there is no provider adapter, so both are
   refused. Each needs a signed provider first.
-- Automated identity document checks; staff review by hand.
-- Blockchain analytics (wallet exposure). Needed before any real withdrawal.
-- Travel Rule messaging.
-- Deposit matching. Incoming money shows in balances but is not itemised as transactions.
-- Single sign-on (OAuth 2.0 / OIDC) and machine access for API clients.
-- Email. Invitation and recovery links are shown once to whoever creates them, who must pass them on securely. Nobody is
-  emailed when an account is recovered; colleagues see a notice when they sign in.
-- A second staff approval for recoveries. One compliance officer can issue a link alone; the controls are the audit entry,
-  the notice and the 24-hour view-only period. Recovery of a staff account shows in the staff audit log, with no notice.
-- A check on new members. An institution administrator can invite any treasurer or approver without a second person agreeing.
+- Automated identity document checks; staff review by hand. Needs a vendor.
+- Blockchain analytics (wallet exposure). Needed before any real withdrawal. Needs a vendor.
+- Travel Rule messaging. Needs a vendor.
+- Listing incoming ETH, POL and BNB one by one. They show in the balance; standard nodes cannot list them.
+- Software clients that change anything. They can only read, on purpose: payments need two people with authenticators.
 - Provider webhooks. The worker polls, which is slower but authoritative.
-- Row-level security, KMS or HSM master key, external anchoring of the audit chain.
+- Document storage, row-level security, KMS or HSM master key, automatic external anchoring of the audit chain (the daily
+  email carries the last hash).
 - Smart contract calls beyond reading token balances and transfers.
-- Metrics endpoint and alert rules. Logs are structured JSON.
 
 ## Before production
 

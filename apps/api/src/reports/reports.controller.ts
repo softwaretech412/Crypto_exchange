@@ -48,6 +48,11 @@ export class ReportsService {
     limit(rows);
     return csv(['posted_at', 'entry_id', 'entry_type', 'reference', 'account', 'asset', 'debit', 'credit'], rows.map((l) => [l.entry.createdAt, l.entryId, l.entry.kind, l.entry.transaction.reference, l.account, l.asset, l.amount.gt(0) ? l.amount : '', l.amount.lt(0) ? l.amount.neg() : '']));
   }
+  async deposits(q: PeriodQuery, p?: OrgPrincipal) {
+    const rows = await this.db.deposit.findMany({ where: { occurredAt: period(q), ...(p ? { organizationId: p.organizationId } : { usdValue: { gte: this.env.REPORTING_THRESHOLD_USD } }) }, include: { account: { select: { label: true, network: true } }, organization: { select: { legalName: true } } }, orderBy: { occurredAt: 'asc' }, take: MAX_ROWS + 1 });
+    limit(rows);
+    return csv(['occurred_at', 'institution', 'account', 'network', 'asset', 'amount', 'usd_value', 'own_payment_returned', 'sender', 'description', 'source', 'source_ref'], rows.map((d) => [d.occurredAt, d.organization.legalName, d.account.label, d.account.network, d.asset, d.amount, d.usdValue, d.isReturn ? 'yes' : 'no', d.sender, d.description, d.source, d.externalId]));
+  }
   /** Data to support a filing. The platform does not file anything. */
   async threshold(q: PeriodQuery) {
     const rows = await this.db.transaction.findMany({ where: { createdAt: period(q), OR: [{ usdValue: { gte: this.env.REPORTING_THRESHOLD_USD } }, { alerts: { some: {} } }] }, include: { organization: true, counterparty: true, alerts: true }, orderBy: { createdAt: 'asc' }, take: MAX_ROWS + 1 });
@@ -86,6 +91,9 @@ export class ReportsController {
   constructor(private readonly svc: ReportsService) {}
   @Allow('reports:read') @Header('Content-Type', CSV) @Get('reports/transactions.csv') transactions(@OrgCaller() p: OrgPrincipal, @Query() q: PeriodQuery) { return this.svc.transactions(p, q); }
   @Allow('reports:read') @Header('Content-Type', CSV) @Get('reports/ledger.csv') ledger(@OrgCaller() p: OrgPrincipal, @Query() q: PeriodQuery) { return this.svc.ledger(p, q); }
+  @Allow('reports:read') @Header('Content-Type', CSV) @Get('reports/deposits.csv') deposits(@OrgCaller() p: OrgPrincipal, @Query() q: PeriodQuery) { return this.svc.deposits(q, p); }
+  /** Arrivals at or above the reporting threshold, across all institutions. */
+  @Allow('staff:compliance') @Header('Content-Type', CSV) @Get('staff/reports/deposits.csv') large(@Query() q: PeriodQuery) { return this.svc.deposits(q); }
   @Allow('staff:compliance') @Header('Content-Type', CSV) @Get('staff/reports/threshold.csv') threshold(@Query() q: PeriodQuery) { return this.svc.threshold(q); }
   @ApiTags('audit') @Allow('audit:read') @Get('audit') audit(@Caller() p: Principal, @Query() q: AuditQuery) { return this.svc.auditLog(p, q.before); }
   @ApiTags('audit') @Allow('audit:read') @Get('audit/verify') verify() { return this.svc.verify(); }

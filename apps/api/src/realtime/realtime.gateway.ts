@@ -18,7 +18,7 @@ export class RealtimeGateway implements OnGatewayConnection {
   async handleConnection(socket: Socket) {
     try {
       const p = await this.auth.authenticate(String((socket.handshake.auth as { token?: string }).token ?? ''));
-      if (!p.mfa) throw new Error('MFA required');
+      if (!p.mfa || p.isClient) throw new Error('A signed-in person is required');
       await socket.join(p.organizationId ? `org:${p.organizationId}` : 'staff');
       // Reconnecting repeats the session check, so a revoked session cannot listen for long.
       setTimeout(() => socket.disconnect(true), 10 * 60_000).unref();
@@ -28,6 +28,9 @@ export class RealtimeGateway implements OnGatewayConnection {
     }
   }
 
+  depositArrived(organizationId: string) {
+    this.server?.to(`org:${organizationId}`).emit('deposit');
+  }
   transactionChanged(organizationId: string, id: string, status: string) {
     this.server?.to(`org:${organizationId}`).to('staff').emit('transaction', { id, status });
   }
