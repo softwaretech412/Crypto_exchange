@@ -118,7 +118,7 @@ export class ComplianceService {
   }
 
   alerts() {
-    return this.db.complianceAlert.findMany({ include: { transaction: { select: { reference: true, asset: true, amount: true, usdValue: true, status: true, organization: { select: { legalName: true } } } } }, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 200 });
+    return this.db.complianceAlert.findMany({ include: { transaction: { select: { reference: true, asset: true, amount: true, usdValue: true, status: true, organization: { select: { legalName: true } } } }, deposit: { select: { externalId: true, asset: true, amount: true, usdValue: true, sender: true, occurredAt: true, account: { select: { label: true } }, organization: { select: { legalName: true } } } } }, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 200 });
   }
   async decideAlert(p: Principal, id: string, d: AlertDto) {
     await this.db.$transaction(async (tx) => {

@@ -95,10 +95,11 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
 
   /** Hours may pass between checks and approval, so whatever could have changed is tested again. */
   private async recheck(t: Transaction): Promise<string> {
-    const [org, account, counterparty] = await Promise.all([
+    const [org, account, counterparty, own] = await Promise.all([
       this.db.organization.findUniqueOrThrow({ where: { id: t.organizationId } }),
       this.db.financialAccount.findUniqueOrThrow({ where: { id: t.sourceAccountId } }),
       t.counterpartyId ? this.db.counterparty.findUniqueOrThrow({ where: { id: t.counterpartyId } }) : null,
+      t.kind === 'CRYPTO_WITHDRAWAL' && t.destinationAccountId ? this.db.financialAccount.findUniqueOrThrow({ where: { id: t.destinationAccountId } }) : null,
     ]);
     if (org.status !== 'APPROVED') return 'The institution is no longer approved';
     if (account.verification !== 'VERIFIED') return 'The source account is no longer verified';
@@ -107,6 +108,9 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
       if (counterparty.status !== 'APPROVED') return 'The counterparty is no longer approved';
       if ((counterparty.address ?? counterparty.externalAccountId) !== d.value) return 'The counterparty details changed after approval';
     }
+    if (own && (own.verification !== 'VERIFIED' || own.address !== (t.destination as unknown as Destination).value)) return 'The destination wallet changed after approval';
+    // Waits, already approved, until compliance clears the alert. Suspending the institution stops it for good.
+    if (await this.transactions.incomingUnderReview(this.db, account.id)) return 'LATER';
     const balances = await this.balances.refresh(account).catch(() => null);
     const b = balances?.find((x) => x.asset === t.asset);
     if (!b) return 'LATER';
@@ -131,7 +135,7 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
       if (!chain.found || !chain.final) return this.watchOverdue(t);
       if (!chain.success || !chain.matches) return this.toReview(t, 'CHAIN_MISMATCH', `The chain does not show this transfer as the custodian described it (${s.chainTxHash})`);
     }
-    if (!t.counterpartyId && !s.received) return this.toReview(t, 'PROCEEDS_MISSING', 'The provider reported settlement without the amount received');
+    if (!t.counterpartyId && t.kind !== 'CRYPTO_WITHDRAWAL' && !s.received) return this.toReview(t, 'PROCEEDS_MISSING', 'The provider reported settlement without the amount received');
 
     const evidence: Prisma.InputJsonObject = {
       provider: t.provider, providerRef: s.providerRef, providerStatus: s.providerStatus, observedAt: new Date().toISOString(),
@@ -140,8 +144,8 @@ export class SettlementWorker implements OnApplicationBootstrap, OnApplicationSh
     };
     const done = await this.move(t, 'SUBMITTED', 'SETTLED', { data: { settledAt: new Date(), settlementEvidence: evidence, chainTxHash: s.chainTxHash, providerRef: s.providerRef }, note: 'Settlement confirmed' }, (tx) => this.ledger.postSettlement(tx, t, s));
     if (done) {
-      const account = await this.db.financialAccount.findUniqueOrThrow({ where: { id: t.sourceAccountId } });
-      await this.balances.refresh(account).catch(() => undefined);
+      const accounts = await this.db.financialAccount.findMany({ where: { id: { in: [t.sourceAccountId, ...(t.kind === 'CRYPTO_WITHDRAWAL' && t.destinationAccountId ? [t.destinationAccountId] : [])] } } });
+      for (const a of accounts) await this.balances.refresh(a).catch(() => undefined);
     }
   }
 

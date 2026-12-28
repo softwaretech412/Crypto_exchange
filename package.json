@@ -17,6 +17,7 @@
     "typecheck": "npm run typecheck -w @treasury/api && npm run typecheck -w @treasury/web",
     "bank:setup": "node apps/api/scripts/bank-setup.mjs",
     "bank": "npm run bank -w @treasury/api --",
+    "demo": "npm run demo -w @treasury/api",
     "test": "npm test -w @treasury/api"
   },
   "overrides": {

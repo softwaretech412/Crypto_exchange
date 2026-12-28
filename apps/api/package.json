@@ -16,6 +16,7 @@
     "staff:recover": "nest build && node --env-file-if-exists=.env dist/cli/recover-staff.js",
     "check:networks": "nest build && node --env-file-if-exists=.env dist/cli/check-networks.js",
     "bank": "nest build && node --env-file-if-exists=.env dist/cli/bank.js",
+    "demo": "node scripts/demo.mjs",
     "test": "node scripts/test.mjs"
   },
   "dependencies": {

@@ -10,6 +10,7 @@ export class LedgerService {
     const source = `account:${t.sourceAccountId}`;
     const lines: { account: string; asset: string; amount: Prisma.Decimal }[] = [{ account: source, asset: t.asset, amount: t.amount.neg() }];
     if (t.counterpartyId) lines.push({ account: `counterparty:${t.counterpartyId}`, asset: t.asset, amount: t.amount });
+    else if (t.kind === 'CRYPTO_WITHDRAWAL') lines.push({ account: `account:${t.destinationAccountId}`, asset: t.asset, amount: t.amount });
     else {
       lines.push({ account: 'clearing:conversion', asset: t.asset, amount: t.amount });
       if (s.received) lines.push({ account: 'clearing:conversion', asset: s.received.asset, amount: s.received.amount.neg() }, { account: `account:${t.destinationAccountId}`, asset: s.received.asset, amount: s.received.amount });

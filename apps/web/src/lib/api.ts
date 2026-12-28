@@ -14,8 +14,9 @@ export const setToken = (t: string | null) => { token = t; };
 export const getToken = () => token;
 
 async function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const file = body instanceof Blob;
   try {
-    return await fetch(`/api/v1${path}`, { method, headers: { ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(token && { Authorization: `Bearer ${token}` }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return await fetch(`/api/v1${path}`, { method, headers: { ...(body !== undefined && { 'Content-Type': file ? 'application/octet-stream' : 'application/json' }), ...(token && { Authorization: `Bearer ${token}` }), ...headers }, body: body === undefined ? undefined : file ? body : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, 'OFFLINE', 'The server cannot be reached. Check your connection and try again.');
   }

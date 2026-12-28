@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { ProviderError } from '../src/common/errors.js';
 import { dec } from './doubles.js';
+import { ENV } from '../src/config/env.js';
 import { type Harness, start } from './harness.js';
 
 let h: Harness;
@@ -261,6 +262,70 @@ describe('blockchain withdrawal', () => {
     assert.equal((await h.pay(o, '1e3', w)).body.error.code, 'INVALID_AMOUNT');
     assert.equal((await h.pay(o, '1', { ...w, asset: 'DOGE' })).body.error.code, 'UNSUPPORTED_ASSET');
     assert.equal((await h.pay(o, '1', { ...w, sourceAccountId: o.bank.id })).status, 422);
+  });
+});
+
+describe('transfer between own wallets', () => {
+  const [A, B] = ['0x000000000000000000000000000000000000000A', '0x000000000000000000000000000000000000000b'];
+  const setup = async () => {
+    const o = await h.fundedOrganization();
+    await h.db.financialAccount.update({ where: { id: o.wallet.id }, data: { address: A } });
+    const add = (over: object = {}) => h.db.financialAccount.create({ data: { organizationId: o.org.id, kind: 'CUSTODY_WALLET', label: 'Reserve', provider: 'double', externalId: crypto.randomUUID(), network: 'ethereum', address: B, environment: 'sandbox', verification: 'VERIFIED', createdById: o.admin.id, ...over } });
+    const send = (destinationAccountId: string, over: object = {}) => h.pay(o, '100.25', { kind: 'CRYPTO_WITHDRAWAL', sourceAccountId: o.wallet.id, counterpartyId: undefined, destinationAccountId, asset: 'USDC', ...over });
+    return { o, add, send };
+  };
+  it('needs a second person, is confirmed by our node, and credits the other wallet', async () => {
+    const { o, add, send } = await setup();
+    const to = await add();
+    const { body: t } = await send(to.id);
+    assert.equal(t.status, 'PENDING_APPROVAL');
+    assert.equal((await h.approve(o.treasurer, t.id)).status, 403);
+    await h.approve(o.approver, t.id);
+    await h.worker.tick();
+    assert.equal(h.doubles.custody.submitted.at(-1)!.destination, B);
+    h.doubles.custody.set(t.id, { state: 'SETTLED', providerStatus: 'COMPLETED', chainTxHash: '0xabc' });
+    h.doubles.chain.transfer = { found: true, final: false, success: true, confirmations: 3, matches: true };
+    await h.worker.tick();
+    assert.equal(await status(t.id), 'SUBMITTED');
+    h.doubles.chain.transfer = { found: true, final: true, success: true, confirmations: 64, matches: true, block: '99' };
+    await h.worker.tick();
+    await h.worker.tick();
+    assert.equal(await status(t.id), 'RECONCILED');
+    const { lines } = await h.db.journalEntry.findFirstOrThrow({ where: { transactionId: t.id }, include: { lines: true } });
+    assert.deepEqual(new Map(lines.map((l) => [l.account, l.amount.toFixed()])), new Map([[`account:${o.wallet.id}`, '-100.25'], [`account:${to.id}`, '100.25']]));
+    await h.db.deposit.create({ data: { organizationId: o.org.id, accountId: to.id, externalId: '0xabc:0', asset: 'USDC', amount: '100.25', sender: A.toLowerCase(), source: 'chain', occurredAt: new Date() } });
+    assert.equal((await h.call('GET', '/deposits', { as: o.auditor })).body[0].ownWallet, 'CUSTODY_WALLET');
+  });
+  it('refuses every address that is not another verified custody wallet of the same institution', async () => {
+    const { o, add, send } = await setup();
+    const other = await h.fundedOrganization();
+    const good = await add();
+    assert.equal((await send(o.wallet.id)).status, 422);
+    assert.equal((await send(o.bank.id)).status, 422);
+    assert.equal((await send(other.wallet.id)).status, 404);
+    assert.equal((await send((await add({ kind: 'WATCH_WALLET' })).id)).status, 422);
+    assert.equal((await send((await add({ verification: 'PENDING' })).id)).body.error.code, 'ACCOUNT_NOT_VERIFIED');
+    assert.equal((await send((await add({ network: 'polygon' })).id)).body.error.code, 'NETWORK_MISMATCH');
+    assert.equal((await send((await add({ address: A.toLowerCase() })).id)).status, 422);
+    assert.equal((await send(good.id, { counterpartyId: o.address.id })).status, 422);
+  });
+  it('stops if the wallet changes after approval', async () => {
+    const { o, add, send } = await setup();
+    const to = await add();
+    const { body: t } = await send(to.id);
+    await h.approve(o.approver, t.id);
+    await h.db.financialAccount.update({ where: { id: to.id }, data: { address: '0x000000000000000000000000000000000000dEaD' } });
+    const before = h.doubles.custody.submitted.length;
+    await h.worker.tick();
+    assert.equal(h.doubles.custody.submitted.length, before);
+    assert.notEqual(await status(t.id), 'SUBMITTED');
+  });
+  it('works on test networks only', async () => {
+    const { add, send } = await setup();
+    const to = await add();
+    const env = h.app.get<{ APP_ENV: string }>(ENV);
+    env.APP_ENV = 'production';
+    try { assert.equal((await send(to.id)).body.error.code, 'TEST_NETWORKS_ONLY'); } finally { env.APP_ENV = 'sandbox'; }
   });
 });
 

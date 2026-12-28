@@ -10,5 +10,7 @@ const THEME = `try{var t=localStorage.getItem('theme');document.documentElement.
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const nonce = (await headers()).get('x-nonce') ?? undefined;
   return <html lang="en" suppressHydrationWarning><head><script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME }} /></head>
-    <body><Providers wsOrigin={process.env.PUBLIC_WS_ORIGIN ?? 'http://localhost:4000'}>{children}</Providers></body></html>;
+    <body><Providers wsOrigin={process.env.PUBLIC_WS_ORIGIN ?? 'http://localhost:4000'}>{children}</Providers>
+      {process.env.DEMO === '1' && <p role="note" className="sticky bottom-0 z-50 bg-[#f2a600] px-4 py-1.5 text-center text-xs font-medium text-black">Demo: the company, bank, custodian and blockchain are all invented. No real money moves. Do not send funds to any address shown.</p>}
+    </body></html>;
 }

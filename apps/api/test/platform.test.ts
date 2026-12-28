@@ -292,6 +292,98 @@ describe('incoming deposits', () => {
     h.doubles.banking.incoming = [];
     h.doubles.chain.incoming = [];
   });
+
+  it('raise alerts for compliance only, once, and hold what leaves the account until cleared', async () => {
+    const o = await h.fundedOrganization();
+    const { DepositsService } = await import('../src/accounts/deposits.service.js');
+    const deposits = h.app.get(DepositsService, { strict: false });
+    const sync = async (id = o.bank.id) => deposits.sync(await h.db.financialAccount.findUniqueOrThrow({ where: { id } }));
+    const day = (n: number) => new Date(Date.now() - n * 86_400_000);
+    const credit = (n: number, amount: number, days: number, isReturn = false) => ({ externalId: `w${n}`, asset: 'USD', amount: dec(amount), occurredAt: day(days), isReturn });
+    const alerts = () => h.db.complianceAlert.findMany({ where: { organizationId: o.org.id, depositId: { not: null } } });
+    const staff = await h.user('PLATFORM_COMPLIANCE', null);
+
+    // Four arrivals and our own returned payment are not yet a pattern.
+    h.doubles.banking.incoming = [credit(1, 9000, 25), credit(2, 9100, 19), credit(3, 9200, 13), credit(4, 9300, 7), credit(5, 9400, 4, true)];
+    await sync();
+    assert.equal((await alerts()).length, 0);
+    const { body: early } = await h.pay(o, '50');
+    assert.equal((await h.approve(o.approver, early.id)).body.status, 'AUTHORIZED');
+    h.doubles.banking.incoming.push(credit(6, 9500, 1));
+    await sync();
+    await sync();
+    const [a, ...rest] = await alerts();
+    assert.deepEqual([a?.rule, rest.length], ['STRUCTURING_OVER_TIME', 0]);
+
+    // Approved before the alert: it waits, and goes out once the alert is cleared.
+    await h.worker.tick();
+    assert.equal((await h.db.transaction.findUniqueOrThrow({ where: { id: early.id } })).status, 'AUTHORIZED');
+
+    const { body: t } = await h.pay(o, '100');
+    assert.equal(t.status, 'COMPLIANCE_HOLD');
+    const today = new Date().toISOString().slice(0, 10);
+    const range = `from=${day(30).toISOString().slice(0, 10)}&to=${today}`;
+    const seen = JSON.stringify([t, ...(await Promise.all(['/audit', '/deposits', '/transactions', `/reports/deposits.csv?${range}`].map(async (p) => (await h.call('GET', p, { as: o.auditor })).body)))]);
+    for (const leak of ['STRUCTURING', 'INCOMING_FUNDS', 'alerts']) assert.ok(!seen.includes(leak), `leaks ${leak}`);
+
+    const shown = (await h.call('GET', '/staff/alerts', { as: staff })).body.find((x: { id: string }) => x.id === a!.id);
+    assert.deepEqual([shown.transaction, shown.deposit.externalId, shown.deposit.organization.legalName], [null, 'w6', o.org.legalName]);
+    assert.ok(((await h.call('GET', `/staff/reports/deposits.csv?${range}`, { as: staff })).body as string).includes('STRUCTURING_OVER_TIME:OPEN'));
+
+    assert.equal((await h.call('POST', `/staff/alerts/${a!.id}/decision`, { as: staff, body: { status: 'CLEARED', note: 'Invoices seen for each arrival' } })).status, 204);
+    assert.equal((await h.pay(o, '100')).body.status, 'PENDING_APPROVAL');
+    await h.worker.tick();
+    assert.equal((await h.db.transaction.findUniqueOrThrow({ where: { id: early.id } })).status, 'SUBMITTED');
+
+    // Moving coins between own wallets is not new money. The first read only sets the starting point.
+    const mk = (address: string) => h.db.financialAccount.create({ data: { organizationId: o.org.id, kind: 'CUSTODY_WALLET', label: address, provider: 'double', externalId: address + o.org.id, network: 'ethereum', address, environment: 'sandbox', verification: 'VERIFIED', createdById: o.admin.id } });
+    const [to] = [await mk('0xB1'), await mk('0xB2')];
+    const arrive = (id: string, sender: string) => ({ externalId: id, asset: 'USDC', amount: dec(50_000), occurredAt: new Date(), sender });
+    await sync(to.id);
+    h.doubles.chain.incoming = [arrive('own', '0xb2'), arrive('outside', '0xc3')];
+    await sync(to.id);
+    const raised = await h.db.complianceAlert.findMany({ where: { deposit: { accountId: to.id } }, include: { deposit: true } });
+    assert.deepEqual(raised.map((x) => [x.rule, x.deposit!.externalId]), [['REPORTING_THRESHOLD', 'outside']]);
+    h.doubles.banking.incoming = [];
+    h.doubles.chain.incoming = [];
+  });
+});
+
+describe('evidence documents', () => {
+  it('are encrypted, kept inside the institution, checked by content and recorded when opened', async () => {
+    const [o, other, staff] = [await h.fundedOrganization(), await h.fundedOrganization(), await h.user('PLATFORM_COMPLIANCE', null)];
+    const funds = await h.db.sourceOfFunds.create({ data: { organizationId: o.org.id, accountId: o.bank.id, category: 'LOAN', description: 'x', documentRef: 'd', createdById: o.admin.id } });
+    const send = async (as: Actor, body: Buffer, name = 'Loan ü (1).pdf', path = `FUNDS/${funds.id}`) => {
+      const r = await fetch(`${h.origin}/api/v1/documents/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${as.token}`, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) }, body: new Uint8Array(body) });
+      return { status: r.status, body: await r.json() as { id: string; error: { code: string } } };
+    };
+    const get = (as: Actor, path: string) => fetch(`${h.origin}/api/v1${path}`, { headers: { Authorization: `Bearer ${as.token}` } });
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.7 secret-marker '), Buffer.from([0, 255, 128])]);
+
+    const saved = await send(o.admin, pdf);
+    assert.equal(saved.status, 201);
+    const row = await h.db.document.findUniqueOrThrow({ where: { id: saved.body.id } });
+    assert.ok(!Buffer.from(row.content).includes('secret-marker'), 'stored encrypted');
+    for (const [who, path] of [[o.admin, '/documents/'], [staff, '/staff/documents/']] as const) {
+      const r = await get(who, path + saved.body.id);
+      assert.deepEqual(Buffer.from(await r.arrayBuffer()), pdf);
+      assert.ok(r.headers.get('content-disposition')!.startsWith('attachment') && r.headers.get('content-disposition')!.includes('Loan%20%C3%BC%20%281%29.pdf'));
+    }
+    assert.equal((await get(other.admin, `/documents/${saved.body.id}`)).status, 404);
+    assert.deepEqual(await (await get(other.admin, '/documents')).json(), []);
+    assert.equal((await send(other.admin, pdf)).status, 404);
+    for (const who of [o.auditor, o.treasurer]) assert.deepEqual([(await get(who, `/documents/${saved.body.id}`)).status, (await send(who, pdf)).status], [403, 403]);
+    assert.equal((await get(o.admin, `/staff/documents/${saved.body.id}`)).status, 403);
+
+    assert.equal((await send(o.admin, Buffer.from('<html>'))).body.error.code, 'UNSUPPORTED_FILE');
+    assert.equal((await send(o.admin, Buffer.concat([pdf, Buffer.alloc(8 * 1024 * 1024)]))).body.error.code, 'FILE_TOO_LARGE');
+    const opened = await h.db.auditLog.findMany({ where: { entityId: saved.body.id }, orderBy: { sequence: 'asc' } });
+    assert.deepEqual(opened.map((a) => [a.action, a.organizationId]), [['document.added', o.org.id], ['document.opened', o.org.id], ['document.opened', null]]);
+
+    const decided = await h.call('POST', `/staff/funds/${funds.id}/decision`, { as: staff, body: { decision: 'APPROVE', note: 'Loan contract checked', otp: await h.otp(staff) } });
+    assert.equal(decided.status, 204);
+    assert.equal((await send(o.admin, pdf)).body.error.code, 'ALREADY_REVIEWED');
+  });
 });
 
 describe('idle connections', () => {

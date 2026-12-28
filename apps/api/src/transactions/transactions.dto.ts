@@ -9,7 +9,7 @@ export class InitiateDto {
   @IsUUID() sourceAccountId: string;
   /** Payments and withdrawals. */
   @IsOptional() @IsUUID() counterpartyId?: string;
-  /** Conversions and redemptions: one of your own accounts. */
+  /** One of your own accounts: conversions, redemptions, and withdrawals to your own wallet (test networks only). */
   @IsOptional() @IsUUID() destinationAccountId?: string;
   @Matches(/^[A-Z0-9]{2,12}$/) asset: string;
   @IsOptional() @IsIn(['USD', 'EUR', 'USDC', 'USDT']) targetAsset?: string;

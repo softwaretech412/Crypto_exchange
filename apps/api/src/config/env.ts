@@ -27,6 +27,9 @@ const schema = z
     REPORTING_THRESHOLD_USD: z.coerce.number().positive().default(10_000),
     DUAL_APPROVAL_USD: z.coerce.number().positive().default(100_000),
     RISK_HOLD_SCORE: z.coerce.number().int().positive().default(60),
+    /** Repeated amounts just under the reporting threshold are looked for over this many days, and act from this count. */
+    PATTERN_WINDOW_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+    PATTERN_COUNT: z.coerce.number().int().min(2).default(5),
     PROHIBITED_COUNTRIES: countries,
     HIGH_RISK_COUNTRIES: countries,
     MODERN_TREASURY_ORG_ID: optional,

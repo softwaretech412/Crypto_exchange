@@ -91,6 +91,7 @@ apps/
       auth/            passwords, TOTP, sessions, JWT
       organizations/   KYB, members, beneficial owners
       accounts/        bank, custody, watch-only and investment accounts; balances
+      documents/       encrypted evidence files
       counterparties/  payees and withdrawal addresses
       compliance/      rules, screening, holds, alerts, source of funds
       transactions/    state machine, approvals, worker
@@ -282,8 +283,16 @@ Checks run in order and every result is stored, including provider reference and
 4. **Balance**: fresh provider balance covers amount plus outflows already committed.
 5. **Jurisdiction**: prohibited countries block; high-risk countries hold.
 6. **Sanctions and PEP**: counterparty screened at initiation. A near-exact sanctions match blocks; weaker matches and PEPs hold for a person to decide.
-7. **Monitoring**: reporting threshold, aggregation and structuring, velocity, new counterparty.
+7. **Monitoring**: reporting threshold, aggregation and structuring within 24 hours, repeated amounts just under the threshold
+   over weeks (`PATTERN_WINDOW_DAYS`, `PATTERN_COUNT`), velocity, new counterparty.
 8. **Risk score**: weighted sum; at or above the hold limit goes to review.
+
+**Arrivals.** Incoming money cannot be refused, so the threshold, aggregation and structuring rules raise alerts about it in the
+same commit that records it. Returned payments and moves between own custody wallets are left out. While a high alert about an
+account's arrivals is open, new payments from that account are held and approved ones wait.
+
+**Evidence.** Files for owners and source of funds are encrypted with AES-256-GCM, bound to their record and institution, and
+append-only. Only institution administrators, its compliance role and platform compliance can open them. Every opening is audited.
 
 **No evasion features.** There is no splitting, scheduling, delay or routing option anywhere in the
 product. Payments just under a threshold are summed over a rolling window and *raise* an alert.
@@ -308,5 +317,5 @@ authority is done by a named officer outside the system; the platform never clai
 | 9 | Penetration test, load test, disaster recovery drill | Independent report closed |
 | 10 | Production launch | Licences, contracts and compliance sign-off in place |
 
-Deferred beyond the first build: row-level security, provider webhooks (polling is authoritative today), document storage,
+Deferred beyond the first build: row-level security, provider webhooks (polling is authoritative today),
 Travel Rule messaging, passkeys, and external anchoring of the audit chain.

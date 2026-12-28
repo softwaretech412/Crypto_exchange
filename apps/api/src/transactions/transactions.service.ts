@@ -5,7 +5,7 @@ import { type OrgPrincipal, AuthService } from '../auth/auth.service.js';
 import { BalancesService } from '../accounts/balances.service.js';
 import { base32, canonicalJson, sha256 } from '../common/crypto.js';
 import { AppError, conflict, forbidden, invalid, notFound } from '../common/errors.js';
-import { evaluate } from '../compliance/engine.js';
+import { evaluate, policyOf } from '../compliance/engine.js';
 import { ENV, type Env } from '../config/env.js';
 import { PrismaService, type Tx } from '../database/prisma.service.js';
 import { type AccountKind, Prisma, type Transaction, type TransactionKind, type TransactionStatus } from '../generated/prisma/client.js';
@@ -94,6 +94,7 @@ export class TransactionsService {
   }
 
   private async resolveDestination(p: OrgPrincipal, dto: InitiateDto): Promise<{ destination: Destination; counterpartyId?: string; destinationAccountId?: string }> {
+    if (dto.kind === 'CRYPTO_WITHDRAWAL' && dto.destinationAccountId) return this.ownWallet(p, dto);
     if (dto.kind === 'FIAT_PAYMENT' || dto.kind === 'CRYPTO_WITHDRAWAL') {
       const c = dto.counterpartyId && (await this.db.counterparty.findFirst({ where: { id: dto.counterpartyId, organizationId: p.organizationId } }));
       if (!c) throw notFound('Counterparty');
@@ -113,6 +114,22 @@ export class TransactionsService {
     if (dto.kind === 'CONVERSION' && (!dto.targetAsset || isFiat(dto.asset) === isFiat(dto.targetAsset))) throw invalid('A conversion needs one fiat currency and one stablecoin');
     if (dto.kind === 'INVESTMENT_REDEMPTION' && !(FIAT as readonly string[]).includes(dto.targetAsset ?? '')) throw invalid('Choose the currency for the redemption proceeds');
     return { destinationAccountId: a.id, destination: { type: 'OWN_ACCOUNT', name: a.label, network: a.network ?? undefined, value: a.externalId } };
+  }
+
+  /** Between two wallets of the same institution. Every check and approval still applies. */
+  private async ownWallet(p: OrgPrincipal, dto: InitiateDto): Promise<{ destination: Destination; destinationAccountId: string }> {
+    // Remove only after the independent security review: approvers see no outside party that would raise a question.
+    if (this.env.APP_ENV !== 'sandbox') throw forbidden('Transfers between your own wallets work on test networks only', 'TEST_NETWORKS_ONLY');
+    if (dto.counterpartyId) throw invalid('Choose either a counterparty or one of your own wallets, not both');
+    const [from, to] = await Promise.all([dto.sourceAccountId, dto.destinationAccountId!].map((id) => this.db.financialAccount.findFirst({ where: { id, organizationId: p.organizationId } })));
+    if (!from) throw notFound('Source account');
+    if (!to) throw notFound('Destination account');
+    // Only wallets at the custodian. A watched address needs just a signature, so an outsider's could be passed off as own and skip payee approval and screening.
+    if (to.kind !== 'CUSTODY_WALLET' || !to.address) throw invalid('Choose one of your custody wallets. Any other address must be an approved counterparty');
+    if (to.verification !== 'VERIFIED') throw conflict('ACCOUNT_NOT_VERIFIED', 'The destination wallet is not verified with the custodian');
+    if (from.network !== to.network) throw invalid(`The wallets are on ${network(from.network!).name} and ${network(to.network!).name}. Funds sent across networks are lost.`, 'NETWORK_MISMATCH');
+    if (from.id === to.id || from.address?.toLowerCase() === to.address.toLowerCase()) throw invalid('Choose two different wallets');
+    return { destinationAccountId: to.id, destination: { type: 'OWN_ACCOUNT', name: to.label, network: to.network!, value: to.address } };
   }
 
   // ---------------------------------------------------------------- 2-4. verification, funds, compliance
@@ -140,17 +157,18 @@ export class TransactionsService {
       const snapshot = balances?.find((b) => b.asset === t.asset);
       const spendable = snapshot ? snapshot.available.minus(await this.balances.committed(tx, t.sourceAccountId, t.asset, snapshot.asOf, id)) : null;
       const funds = await tx.sourceOfFunds.findFirst({ where: { accountId: t.sourceAccountId, status: 'APPROVED', validUntil: { gt: now } }, orderBy: { validUntil: 'desc' } });
-      const recent = await tx.transaction.findMany({ where: { organizationId: t.organizationId, id: { not: id }, createdAt: { gt: new Date(now.getTime() - 86_400_000) } }, select: { usdValue: true, createdAt: true } });
+      const recent = await tx.transaction.findMany({ where: { organizationId: t.organizationId, id: { not: id }, createdAt: { gt: new Date(now.getTime() - this.env.PATTERN_WINDOW_DAYS * 86_400_000) } }, select: { usdValue: true, createdAt: true } });
+      const incomingUnderReview = await this.incomingUnderReview(tx, t.sourceAccountId);
       const result = evaluate(
         {
           now, accountVerified: t.sourceAccount.verification === 'VERIFIED', environmentMatches: t.sourceAccount.environment === this.env.APP_ENV,
           fundsApprovedUntil: funds?.validUntil ?? null, spendable: spendable?.toNumber() ?? null, sufficient: spendable?.gte(t.amount) ?? false,
           usdValue: usdValue?.toNumber() ?? null,
           counterparty: t.counterparty && { country: t.counterparty.country, approvedAt: t.counterparty.reviewedAt ?? now },
-          matches: screening?.matches ?? null,
+          matches: screening?.matches ?? null, incomingUnderReview,
           recent: recent.map((r) => ({ usdValue: r.usdValue?.toNumber() ?? null, createdAt: r.createdAt })),
         },
-        { reportingThresholdUsd: this.env.REPORTING_THRESHOLD_USD, riskHoldScore: this.env.RISK_HOLD_SCORE, prohibited: this.env.PROHIBITED_COUNTRIES, highRisk: this.env.HIGH_RISK_COUNTRIES },
+        policyOf(this.env),
       );
       await tx.complianceCheck.createMany({ data: result.checks.map((c) => ({ transactionId: id, check: c.check, outcome: c.outcome, detail: c.detail, evidence: { stage: c.stage, ...(c.evidence ? { matches: c.evidence as Prisma.InputJsonArray } : {}) } })) });
       await tx.complianceAlert.createMany({ data: result.alerts.map((a) => ({ ...a, transactionId: id, organizationId: t.organizationId })) });
@@ -225,6 +243,11 @@ export class TransactionsService {
     await tx.transactionEvent.create({ data: { transactionId: id, fromStatus: from, toStatus: to, actorId: o.actorId, note: o.note } });
     const { organizationId } = await tx.transaction.findUniqueOrThrow({ where: { id }, select: { organizationId: true } });
     await this.audit.record(tx, { organizationId, actorId: o.actorId, action: `transaction.${to.toLowerCase()}`, entityType: 'Transaction', entityId: id, data: { from, to, note: o.note } });
+  }
+
+  /** A serious alert about money that arrived in this account has not been cleared. */
+  async incomingUnderReview(db: Tx, accountId: string): Promise<boolean> {
+    return !!(await db.complianceAlert.findFirst({ where: { status: { in: ['OPEN', 'ESCALATED'] }, severity: { in: ['HIGH', 'CRITICAL'] }, deposit: { accountId } }, select: { id: true } }));
   }
 
   lockAccount(tx: Tx, accountId: string) {

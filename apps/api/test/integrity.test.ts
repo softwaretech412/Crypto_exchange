@@ -39,6 +39,11 @@ describe('database rules', () => {
     const deposit = { organizationId: o.org.id, accountId: o.bank.id, asset: 'USD', source: 'x', occurredAt: later };
     await refused(h.db.deposit.create({ data: { ...deposit, externalId: 'a', amount: 0 } }), /deposit_positive/);
     await h.db.deposit.create({ data: { ...deposit, externalId: 'b', amount: 5 } });
+    const alert = { organizationId: o.org.id, rule: 'X', severity: 'LOW' as const, detail: 'x' };
+    await refused(h.db.complianceAlert.create({ data: alert }), /alert_one_subject/);
+    await h.db.document.create({ data: { organizationId: o.org.id, subject: 'OWNER', subjectId: o.org.id, name: 'x', mimeType: 'x', size: 1, sha256: 'x', content: new Uint8Array([1]), uploadedById: o.admin.id } });
+    await refused(h.db.document.updateMany({ data: { sha256: 'y' } }), /append-only/);
+    await refused(h.db.document.deleteMany(), /append-only/);
     await refused(h.db.deposit.updateMany({ data: { amount: 9 } }), /append-only/);
     await refused(h.db.deposit.deleteMany(), /append-only/);
   });

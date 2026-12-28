@@ -1,3 +1,4 @@
+import type { Env } from '../config/env.js';
 import type { AlertSeverity, CheckOutcome } from '../generated/prisma/client.js';
 import type { ScreeningMatch } from '../integrations/ports.js';
 
@@ -15,10 +16,15 @@ export interface EvaluationInput {
   counterparty: { country: string; approvedAt: Date } | null;
   /** Null when screening could not be performed. */
   matches: ScreeningMatch[] | null;
-  /** This institution's other transactions in the last 24 hours. */
-  recent: { usdValue: number | null; createdAt: Date }[];
+  /** A serious alert about money that arrived in the source account is still open. */
+  incomingUnderReview: boolean;
+  /** This institution's other transactions within the pattern window. */
+  recent: Movement[];
 }
-export interface Policy { reportingThresholdUsd: number; riskHoldScore: number; prohibited: string[]; highRisk: string[] }
+export interface Movement { usdValue: number | null; createdAt: Date }
+export interface Policy { patternWindowDays: number; patternCount: number; reportingThresholdUsd: number; riskHoldScore: number; prohibited: string[]; highRisk: string[] }
+
+export const policyOf = (env: Env): Policy => ({ reportingThresholdUsd: env.REPORTING_THRESHOLD_USD, riskHoldScore: env.RISK_HOLD_SCORE, prohibited: env.PROHIBITED_COUNTRIES, highRisk: env.HIGH_RISK_COUNTRIES, patternWindowDays: env.PATTERN_WINDOW_DAYS, patternCount: env.PATTERN_COUNT });
 
 export type Stage = 'ACCOUNT' | 'FUNDS' | 'COMPLIANCE';
 export interface CheckResult { stage: Stage; check: string; outcome: CheckOutcome; detail: string; evidence?: unknown }
@@ -26,16 +32,50 @@ export interface AlertDraft { rule: string; severity: AlertSeverity; detail: str
 export interface Evaluation { checks: CheckResult[]; alerts: AlertDraft[]; riskScore: number; outcome: CheckOutcome; stage: Stage }
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const STAGES: Stage[] = ['ACCOUNT', 'FUNDS', 'COMPLIANCE'];
 /** Name matches at or above this are treated as the listed party. Anything lower needs a person to decide. */
 const EXACT_MATCH = 0.95;
+
+const usd = (n: number) => `USD ${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+
+/**
+ * Amounts under the reporting threshold that together look like one larger amount, in a day or spread over weeks.
+ * The purpose is detection: never relax this quietly.
+ */
+function splitting(value: number, at: Date, others: Movement[], p: Policy) {
+  const T = p.reportingThresholdUsd;
+  // Distance in either direction, because a bank can post an earlier day late.
+  const within = (ms: number) => others.filter((o) => Math.abs(at.getTime() - o.createdAt.getTime()) <= ms).map((o) => o.usdValue).filter((v): v is number => v !== null && v < T);
+  const sum = (v: number[]) => v.reduce((a, b) => a + b, value);
+  const day = within(DAY);
+  const near = within(p.patternWindowDays * DAY).filter((v) => v >= T / 2);
+  return {
+    day: value < T && day.length >= 1 && sum(day) >= T ? { count: day.length + 1, total: sum(day), structuring: day.length >= 2 } : null,
+    overTime: value < T && value >= T / 2 && near.length + 1 >= p.patternCount ? { count: near.length + 1, total: sum(near) } : null,
+  };
+}
+type Splitting = ReturnType<typeof splitting>;
+const dayAlert = (d: NonNullable<Splitting['day']>, what: string): AlertDraft => ({ rule: d.structuring ? 'POSSIBLE_STRUCTURING' : 'AGGREGATE_THRESHOLD', severity: d.structuring ? 'HIGH' : 'MEDIUM', detail: `${d.count} sub-threshold ${what} total ${usd(d.total)} in 24 hours` });
+const overTimeAlert = (o: NonNullable<Splitting['overTime']>, what: string, p: Policy): AlertDraft => ({ rule: 'STRUCTURING_OVER_TIME', severity: 'HIGH', detail: `${o.count} ${what} just under ${usd(p.reportingThresholdUsd)} total ${usd(o.total)} in ${p.patternWindowDays} days` });
+const thresholdAlert = (value: number, p: Policy): AlertDraft => ({ rule: 'REPORTING_THRESHOLD', severity: 'LOW', detail: `${usd(value)} is at or above ${usd(p.reportingThresholdUsd)}` });
+
+/** Money that arrived cannot be refused, so this only raises alerts. A serious one holds what leaves the account afterwards. */
+export function evaluateDeposit(d: Movement, others: Movement[], p: Policy): AlertDraft[] {
+  if (d.usdValue === null) return [{ rule: 'DEPOSIT_NOT_VALUED', severity: 'MEDIUM', detail: 'No reference rate, so thresholds could not be tested' }];
+  const s = splitting(d.usdValue, d.createdAt, others, p);
+  return [
+    ...(d.usdValue >= p.reportingThresholdUsd ? [thresholdAlert(d.usdValue, p)] : []),
+    ...(s.day ? [dayAlert(s.day, 'deposits')] : []),
+    ...(s.overTime ? [overTimeAlert(s.overTime, 'deposits', p)] : []),
+  ];
+}
 
 export function evaluate(i: EvaluationInput, p: Policy): Evaluation {
   const checks: CheckResult[] = [];
   const alerts: AlertDraft[] = [];
   let risk = 0;
   const add = (stage: Stage, check: string, outcome: CheckOutcome, detail: string, evidence?: unknown) => checks.push({ stage, check, outcome, detail, evidence });
-  const usd = (n: number) => `USD ${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 
   add('ACCOUNT', 'ACCOUNT_VERIFICATION', i.accountVerified ? 'PASS' : 'FAIL', i.accountVerified ? 'Verified with the provider' : 'The source account is not verified with its provider');
   add('ACCOUNT', 'ENVIRONMENT', i.environmentMatches ? 'PASS' : 'FAIL', i.environmentMatches ? 'Environment matches' : 'The account belongs to a different environment');
@@ -71,18 +111,22 @@ export function evaluate(i: EvaluationInput, p: Policy): Evaluation {
     const T = p.reportingThresholdUsd;
     if (i.usdValue >= T) {
       risk += i.usdValue >= T * 10 ? 40 : 20;
-      alerts.push({ rule: 'REPORTING_THRESHOLD', severity: 'LOW', detail: `${usd(i.usdValue)} is at or above ${usd(T)}` });
+      alerts.push(thresholdAlert(i.usdValue, p));
     }
-    // Several sub-threshold amounts that together cross the threshold. The purpose is detection: never relax this quietly.
-    const below = i.recent.map((r) => r.usdValue).filter((v): v is number => v !== null && v < T);
-    const total = below.reduce((a, b) => a + b, i.usdValue);
-    if (i.usdValue < T && below.length >= 1 && total >= T) {
-      const structuring = below.length >= 2;
-      risk += structuring ? 60 : 20;
-      alerts.push({ rule: structuring ? 'POSSIBLE_STRUCTURING' : 'AGGREGATE_THRESHOLD', severity: structuring ? 'HIGH' : 'MEDIUM', detail: `${below.length + 1} sub-threshold transactions total ${usd(total)} in 24 hours` });
-      add('COMPLIANCE', 'AGGREGATION', structuring ? 'REVIEW' : 'PASS', `${usd(total)} across ${below.length + 1} sub-threshold transactions`);
-    } else add('COMPLIANCE', 'AGGREGATION', 'PASS', 'No aggregation pattern');
+    const { day, overTime } = splitting(i.usdValue, i.now, i.recent, p);
+    if (day) {
+      risk += day.structuring ? 60 : 20;
+      alerts.push(dayAlert(day, 'transactions'));
+    }
+    add('COMPLIANCE', 'AGGREGATION', day?.structuring ? 'REVIEW' : 'PASS', day ? `${usd(day.total)} across ${day.count} sub-threshold transactions` : 'No aggregation pattern');
+    if (overTime) {
+      risk += 60;
+      alerts.push(overTimeAlert(overTime, 'transactions', p));
+    }
+    add('COMPLIANCE', 'PATTERN_OVER_TIME', overTime ? 'REVIEW' : 'PASS', overTime ? `${overTime.count} amounts just under the threshold in ${p.patternWindowDays} days` : 'No repeated amounts just under the threshold');
   }
+
+  add('COMPLIANCE', 'INCOMING_FUNDS', i.incomingUnderReview ? 'REVIEW' : 'PASS', i.incomingUnderReview ? 'An alert about money that arrived in this account is still open' : 'No serious open alert about arrivals in this account');
 
   const lastHour = i.recent.filter((r) => i.now.getTime() - r.createdAt.getTime() < HOUR).length;
   if (lastHour >= 10) {

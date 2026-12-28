@@ -10,7 +10,7 @@ import { base32, canonicalJson, decrypt, encrypt, matchTotp, sha256, totp, unbas
 import { ProviderError } from '../src/common/errors.js';
 import { requestJson } from '../src/common/http.js';
 import { toWire } from '../src/common/serialize.js';
-import { evaluate, type EvaluationInput } from '../src/compliance/engine.js';
+import { evaluate, evaluateDeposit, type EvaluationInput } from '../src/compliance/engine.js';
 import { type Env, loadEnv } from '../src/config/env.js';
 import { BitcoinAdapter, EvmAdapter, SolanaAdapter } from '../src/integrations/chains/chain.adapters.js';
 import { FireblocksAdapter } from '../src/integrations/fireblocks/fireblocks.adapter.js';
@@ -96,8 +96,8 @@ describe('state machine', () => {
 describe('compliance rules', () => {
   const now = new Date('2026-12-24T12:00:00Z');
   const ago = (h: number) => new Date(now.getTime() - h * 3_600_000);
-  const clean: EvaluationInput = { now, accountVerified: true, environmentMatches: true, fundsApprovedUntil: ago(-24), spendable: 1e6, sufficient: true, usdValue: 500, counterparty: { country: 'DE', approvedAt: ago(100) }, matches: [], recent: [] };
-  const policy = { reportingThresholdUsd: 10_000, riskHoldScore: 60, prohibited: ['KP'], highRisk: ['RU'] };
+  const clean: EvaluationInput = { now, accountVerified: true, environmentMatches: true, fundsApprovedUntil: ago(-24), spendable: 1e6, sufficient: true, usdValue: 500, counterparty: { country: 'DE', approvedAt: ago(100) }, matches: [], incomingUnderReview: false, recent: [] };
+  const policy = { reportingThresholdUsd: 10_000, riskHoldScore: 60, prohibited: ['KP'], highRisk: ['RU'], patternWindowDays: 30, patternCount: 5 };
   const run = (o: Partial<EvaluationInput>) => evaluate({ ...clean, ...o }, policy);
   const of = (r: ReturnType<typeof evaluate>, c: string) => r.checks.find((x) => x.check === c)?.outcome;
 
@@ -121,6 +121,25 @@ describe('compliance rules', () => {
     const s = run({ usdValue: 4000, recent: past(4000, 4000) });
     assert.deepEqual([s.outcome, s.alerts[0]?.rule], ['REVIEW', 'POSSIBLE_STRUCTURING']);
     assert.equal(run({ usdValue: 100, recent: past(100, 100) }).alerts.length, 0);
+  });
+  it('finds amounts just under the threshold spread over weeks', () => {
+    const weekly = (usdValue: number, n: number, from = 5) => Array.from({ length: n }, (_, k) => ({ usdValue, createdAt: ago(24 * (from + k * 6)) }));
+    const s = run({ usdValue: 9000, recent: weekly(9000, 4) });
+    assert.deepEqual([s.outcome, s.alerts.map((a) => a.rule)], ['REVIEW', ['STRUCTURING_OVER_TIME']]);
+    assert.equal(run({ usdValue: 9000, recent: weekly(9000, 3) }).outcome, 'PASS', 'too few');
+    assert.equal(run({ usdValue: 900, recent: weekly(900, 4) }).outcome, 'PASS', 'ordinary small payments');
+    assert.equal(run({ usdValue: 9000, recent: weekly(9000, 4, 31) }).outcome, 'PASS', 'outside the window');
+    assert.equal(of(run({ usdValue: 4000, recent: weekly(4000, 2) }), 'AGGREGATION'), 'PASS', 'the daily rule still looks at one day');
+  });
+  it('applies the same rules to money that arrives', () => {
+    const rules = (usdValue: number | null, ...past: [number, number][]) => evaluateDeposit({ usdValue, createdAt: now }, past.map(([v, h]) => ({ usdValue: v, createdAt: ago(h) })), policy).map((a) => a.rule);
+    assert.deepEqual(rules(500), []);
+    assert.deepEqual(rules(10_000), ['REPORTING_THRESHOLD']);
+    assert.deepEqual(rules(null), ['DEPOSIT_NOT_VALUED']);
+    assert.deepEqual(rules(6000, [6000, 3]), ['AGGREGATE_THRESHOLD']);
+    assert.deepEqual(rules(4000, [4000, 3], [4000, 5]), ['POSSIBLE_STRUCTURING']);
+    assert.deepEqual(rules(9000, [9000, 100], [9000, 200], [9000, 300], [9000, 400]), ['STRUCTURING_OVER_TIME']);
+    assert.equal(of(run({ incomingUnderReview: true }), 'INCOMING_FUNDS'), 'REVIEW');
   });
   it('acts on jurisdiction, matches and velocity', () => {
     assert.equal(run({ counterparty: { country: 'KP', approvedAt: ago(100) } }).outcome, 'FAIL');

@@ -6,6 +6,7 @@ multi-party approval, a double-entry ledger and a tamper-evident audit trail.
 - [Architecture](docs/ARCHITECTURE.md): system, data model, security, compliance, roadmap
 - [Status](docs/STATUS.md): what works, what is verified, what is missing
 - [Deployment](docs/DEPLOYMENT.md): environments, secrets, operations
+- [Demo](docs/DEMO.md): show the product with an invented company, `npm run demo`
 - [Modern Treasury](docs/MODERN_TREASURY.md): connect and test the bank sandbox
 
 ## Run it locally
@@ -36,4 +37,5 @@ institution can confirm it yet. Then create the invitation link under Settings.
 ## Tests
 
 `npm test` runs unit and end-to-end suites against real PostgreSQL. `npm run check:networks -w @treasury/api` compares
-the token registry with live nodes. Provider stand-ins exist only in `apps/api/test`.
+the token registry with live nodes. Provider stand-ins exist only in `apps/api/test`
+and, for the demo, in `apps/api/demo`. No product build includes either.

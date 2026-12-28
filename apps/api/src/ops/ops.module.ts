@@ -61,7 +61,7 @@ export function problems(s: Snapshot): Map<string, string> {
   const out = new Map<string, string>();
   const when = (bad: boolean, key: string, message: string) => bad && out.set(key, message);
   when(t('NEEDS_REVIEW').count > 0, 'NEEDS_REVIEW', `${t('NEEDS_REVIEW').count} transaction(s) need review. The outcome of a payment is unknown, or one came back. See Compliance, Needs review.`);
-  when(t('AUTHORIZED').oldest > 10 * MIN, 'NOT_SUBMITTED', 'An approved transaction has not been sent for more than 10 minutes. The worker or a provider may be down.');
+  when(t('AUTHORIZED').oldest > 10 * MIN, 'NOT_SUBMITTED', 'An approved transaction has not been sent for more than 10 minutes. The worker or a provider may be down, or compliance has an open alert about money that arrived in its account.');
   when(t('SUBMITTED').oldest > 48 * HOUR, 'SETTLEMENT_OVERDUE', 'A payment has had no settlement confirmation for more than 48 hours.');
   when(s.workerSilence === null || s.workerSilence > 5 * MIN, 'WORKER_SILENT', 'The background worker has not finished a round for more than 5 minutes. Payments are not being sent or followed.');
   when(s.staleAccounts > 0, 'BALANCES_STALE', `${s.staleAccounts} account(s) have had no balance from their provider for more than an hour.`);

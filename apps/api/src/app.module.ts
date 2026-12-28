@@ -18,6 +18,7 @@ import { ConfigModule } from './config/config.module.js';
 import { ENV, type Env } from './config/env.js';
 import { CounterpartiesModule } from './counterparties/counterparties.controller.js';
 import { DatabaseModule, PrismaService } from './database/prisma.service.js';
+import { DocumentsModule } from './documents/documents.module.js';
 import { IntegrationsModule } from './integrations/registry.js';
 import { MailModule } from './mail/mailer.service.js';
 import { OpsModule } from './ops/ops.module.js';
@@ -49,7 +50,7 @@ export class HealthController {
       }),
     }),
     ThrottlerModule.forRootAsync({ inject: [ENV], useFactory: (env: Env) => ({ throttlers: [{ ttl: 60_000, limit: 300 }], storage: env.REDIS_URL ? new RedisThrottlerStorage(env.REDIS_URL) : undefined }) }),
-    MailModule, AuditModule, AuthModule, SsoModule, AccessModule, ClientsModule, OpsModule, IntegrationsModule, RealtimeModule, OrganizationsModule, AccountsModule, CounterpartiesModule, TransactionsModule, ComplianceModule, TreasuryModule, ReportsModule,
+    MailModule, AuditModule, AuthModule, SsoModule, AccessModule, ClientsModule, OpsModule, IntegrationsModule, RealtimeModule, OrganizationsModule, AccountsModule, CounterpartiesModule, TransactionsModule, ComplianceModule, DocumentsModule, TreasuryModule, ReportsModule,
   ],
   controllers: [HealthController],
   providers: [

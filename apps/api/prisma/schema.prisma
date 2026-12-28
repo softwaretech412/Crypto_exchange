@@ -149,6 +149,7 @@ model Organization {
   transactions   Transaction[]
   fundsSources   SourceOfFunds[]
   deposits       Deposit[]
+  documents      Document[]
   accessRequests AccessRequest[]
   apiClients     ApiClient[]
   identity       IdentityProvider?
@@ -354,11 +355,36 @@ model Deposit {
   occurredAt     DateTime @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
 
-  organization Organization     @relation(fields: [organizationId], references: [id])
-  account      FinancialAccount @relation(fields: [accountId], references: [id])
+  organization Organization      @relation(fields: [organizationId], references: [id])
+  account      FinancialAccount  @relation(fields: [accountId], references: [id])
+  alerts       ComplianceAlert[]
 
   @@unique([accountId, externalId])
   @@index([organizationId, occurredAt(sort: Desc)])
+}
+
+enum DocumentSubject {
+  OWNER
+  FUNDS
+}
+
+/// Evidence files, encrypted. Append-only. subjectId has no foreign key, so evidence outlives a removed owner.
+model Document {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  organizationId String          @db.Uuid
+  subject        DocumentSubject
+  subjectId      String          @db.Uuid
+  name           String
+  mimeType       String
+  size           Int
+  sha256         String
+  content        Bytes
+  uploadedById   String          @db.Uuid
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId, subject, subjectId])
 }
 
 model SourceOfFunds {
@@ -505,7 +531,9 @@ model ComplianceCheck {
 model ComplianceAlert {
   id             String        @id @default(uuid(7)) @db.Uuid
   organizationId String        @db.Uuid
-  transactionId  String        @db.Uuid
+  /// Exactly one of transactionId and depositId is set (database check).
+  transactionId  String?       @db.Uuid
+  depositId      String?       @db.Uuid
   rule           String
   severity       AlertSeverity
   detail         String
@@ -515,9 +543,11 @@ model ComplianceAlert {
   resolvedAt     DateTime?     @db.Timestamptz(3)
   createdAt      DateTime      @default(now()) @db.Timestamptz(3)
 
-  transaction Transaction @relation(fields: [transactionId], references: [id])
+  transaction Transaction? @relation(fields: [transactionId], references: [id])
+  deposit     Deposit?     @relation(fields: [depositId], references: [id])
 
   @@index([status, createdAt])
+  @@index([depositId])
 }
 
 model ReconciliationException {

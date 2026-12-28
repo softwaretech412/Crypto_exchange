@@ -26,6 +26,19 @@ export function decrypt(token: string, masterKey: string, context: string): stri
   return Buffer.concat([d.update(Buffer.from(body, 'base64')), d.final()]).toString('utf8');
 }
 
+/** The same for files: IV, tag and ciphertext in one buffer. */
+export function encryptBytes(plain: Buffer, masterKey: string, context: string): Buffer {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', Buffer.from(masterKey, 'base64'), iv).setAAD(Buffer.from(context));
+  const body = Buffer.concat([c.update(plain), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]);
+}
+export function decryptBytes(sealed: Buffer, masterKey: string, context: string): Buffer {
+  const d = createDecipheriv('aes-256-gcm', Buffer.from(masterKey, 'base64'), sealed.subarray(0, 12), { authTagLength: 16 });
+  d.setAAD(Buffer.from(context)).setAuthTag(sealed.subarray(12, 28));
+  return Buffer.concat([d.update(sealed.subarray(28)), d.final()]);
+}
+
 // --- TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds (what authenticator apps support) ---
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 export function base32(buf: Buffer): string {
